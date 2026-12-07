@@ -38,7 +38,8 @@ framework/
   experience_utility_estimator.py  # Module 2 — LLM or heuristic classification
   learning_router.py               # Module 3 — destination routing
   distillation.py                  # Module 4 — LLM batch distillation
-  verification.py                  # Module 5 — statistical verification
+  verification.py                  # Module 5 — statistical verification (simulated bounds)
+  ab_verifier.py                   # Module 5b — paired A/B verification (measured bounds)
   evolution_gate.py                # Module 6 — Accept/Reject gate
   harness.py                       # Model-agnostic agent loop
 
@@ -50,6 +51,7 @@ tests/
   test_learning_router.py
   test_distillation.py
   test_verification.py
+  test_ab_verifier.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
 
@@ -65,7 +67,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (200 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (238 tests, ~2 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -75,8 +77,42 @@ The suite (200 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests
 | `test_learning_router` | routing table, utility threshold boundary, redundant drop |
 | `test_distillation` | grouping by destination, heuristic and LLM distillation, fallback |
 | `test_verification` | pass/fail on each bound (ΔU, F, R, C), skill penalties, seed handling, order independence |
+| `test_ab_verifier` | confidence radii (Hoeffding/Bernstein), pass/fail on each measured bound, baseline caching, dropped evaluations, gate and harness integration |
 | `test_evolution_gate` | accept/reject, stored metadata, skill auto-approval, logging |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
+
+## Measured verification (A/B verifier)
+
+`CandidateCapabilityVerifier` (Module 5) *simulates* its bounds from the
+candidate's own scores. `ABVerifier` (Module 5b) measures them: for each
+candidate it runs your agent on the same tasks with and without the candidate
+and bounds the paired differences.
+
+```python
+from framework.ab_verifier import ABVerifier, EvalResult
+
+def run_fn(task, capabilities):          # run the agent on one task
+    ...                                  # -> EvalResult(score, cost, unsafe)
+
+ab = ABVerifier(run_fn,
+                heldout=heldout_tasks,   # ΔU (gain) and C (extra cost)
+                replay=replay_tasks,     # F  (regression on earlier tasks)
+                safety=safety_tasks,     # R  (added unsafe rate)
+                baseline_caps=lambda: store.get_capabilities(),
+                method="hoeffding")      # or "bernstein" (tighter when low variance)
+harness = AgentHarness(capability_store=store, verifier=ab)
+```
+
+- Bounds are one-sided and distribution-free; `alpha` is split over the four
+  bounds (Bonferroni), so the overall false-accept rate is at most `alpha`.
+- They are conservative: with few tasks the bounds are wide and good candidates
+  are rejected. Use a few hundred tasks per suite (or `bernstein` when scores
+  are low-variance).
+- An empty suite cannot certify its bound, so the candidate fails. A task whose
+  evaluation raises or returns an invalid result is dropped (logged, counted in
+  `n_dropped`), never scored as 0.
+- Results are `ABVerificationResult`s (a `VerificationResult` plus
+  `mean_delta_u`, sample counts and `method`), so the gate needs no changes.
 
 ## Capability Store Schema
 

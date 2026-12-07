@@ -57,6 +57,7 @@ class AgentHarness:
         verbose: bool = True,
         reward_fn: Callable = None,
         default_reward: float = 0.75,
+        verifier=None,
     ):
         if not self._valid_reward(default_reward):
             raise ValueError(f"default_reward must be in [0, 1], got {default_reward!r}")
@@ -71,7 +72,9 @@ class AgentHarness:
         self.estimator = ExperienceUtilityEstimator(llm_client, utility_model)
         self.router = LearningRouter()
         self.distiller = ExperienceToCapabilityDistiller(llm_client, distill_model)
-        self.verifier = CandidateCapabilityVerifier()
+        # Any object with .verify(candidates) -> List[VerificationResult]; pass an
+        # ABVerifier for measured bounds instead of the simulated ones.
+        self.verifier = verifier or CandidateCapabilityVerifier()
         self.gate = VerifiedEvolutionGate(self._store)
 
         self._agent_fn = agent_fn or self._default_agent_fn
