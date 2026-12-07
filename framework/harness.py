@@ -53,6 +53,10 @@ class AgentHarness:
 
         self._agent_fn = agent_fn or self._default_agent_fn
 
+        # Counters for degraded LLM behaviour (so it is visible, not silent)
+        self.fallback_count = 0       # LLM call failed -> mock agent used
+        self.malformed_reply_count = 0  # reply lacked ACTION:/OUTCOME: lines
+
     # -- Agent step ----------------------------------------------------------
 
     def step(self, task: str) -> Experience:
@@ -164,6 +168,12 @@ class AgentHarness:
                     action_part = line[7:].strip()
                 elif line.startswith("OUTCOME:"):
                     outcome_part = line[8:].strip()
+            if not action_part or not outcome_part:
+                self.malformed_reply_count += 1
+                logger.warning(
+                    "LLM agent reply missing %s; filling defaults",
+                    " and ".join(n for n, v in (("ACTION:", action_part),
+                                                ("OUTCOME:", outcome_part)) if not v))
             if not action_part:
                 action_part = text[:100]
             if not outcome_part:
@@ -171,6 +181,7 @@ class AgentHarness:
             reward = 0.75
             return action_part, outcome_part, reward
         except Exception as e:
+            self.fallback_count += 1
             logger.warning("LLM agent call failed (%s: %s); using mock agent",
                            type(e).__name__, e)
             return self._mock_agent(task, capabilities)

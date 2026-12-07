@@ -114,3 +114,33 @@ def test_log_survives_unencodable_console(store, monkeypatch, capsys):
 def test_verbose_false_is_silent(store, capsys):
     make(store)._log("hello")
     assert capsys.readouterr().out == ""
+
+
+def test_llm_failure_increments_fallback_count(store):
+    h = make(store, llm_client=FakeClient(RuntimeError("down")))
+    h.step("a"); h.step("b")
+    assert h.fallback_count == 2 and h.malformed_reply_count == 0
+
+
+@pytest.mark.parametrize("reply,missing", [
+    ("just some text", "ACTION: and OUTCOME:"),
+    ("ACTION: do it", "OUTCOME:"),
+    ("OUTCOME: done", "ACTION:"),
+])
+def test_malformed_llm_reply_is_logged_and_counted(store, caplog, reply, missing):
+    h = make(store, llm_client=FakeClient(reply))
+    with caplog.at_level("WARNING", logger="framework.harness"):
+        h.step("t")
+    assert h.malformed_reply_count == 1 and h.fallback_count == 0
+    assert missing in caplog.text
+
+
+def test_well_formed_reply_and_offline_mock_are_not_degraded(store, caplog):
+    with caplog.at_level("WARNING", logger="framework.harness"):
+        a = make(store, llm_client=FakeClient("ACTION: x\nOUTCOME: y"))
+        a.step("t")
+        b = make(store)            # no client: deliberate offline mode
+        b.step("t")
+    assert caplog.records == []
+    assert (a.fallback_count, a.malformed_reply_count) == (0, 0)
+    assert (b.fallback_count, b.malformed_reply_count) == (0, 0)
