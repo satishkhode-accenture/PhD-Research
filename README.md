@@ -60,6 +60,9 @@ tests/
   test_task_rotation.py
   test_evolution_loop.py
   test_run_evolution.py
+  test_experiments.py              # configs, seeds, intervals, tables
+  test_plotting.py
+  test_run_experiments.py
   test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
@@ -68,6 +71,7 @@ run_demo.py                        # 3-cycle demo
 run_ab_demo.py                     # A/B verifier on the synthetic benchmark
 run_ab_llm.py                      # the same with a real LLM agent (needs ANTHROPIC_API_KEY)
 run_evolution.py                   # the long evolution loop + verifier ablation
+run_experiments.py                 # multi-seed experiments -> tables + plots
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -79,7 +83,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (386 tests, ~7 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (415 tests, ~11 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -261,6 +265,41 @@ effect size.
 what is left is too small to certify under a tight run-wide alpha, so later
 cycles accept nothing. That is the price of the guarantee. More tasks per round,
 fewer candidates per cycle, or a looser `total_alpha` buy more certified steps.
+
+### Aggregated experiments and plots
+
+One run says little; `run_experiments.py` repeats a set of verifier setups over
+many seeds and reports means with intervals.
+
+```
+python run_experiments.py --list-presets
+python run_experiments.py --preset adversarial --seeds 10 --out results/adv
+python run_experiments.py --config my_configs.json --seeds 20 --theme dark
+python run_experiments.py --replot results/adv/results.json     # re-aggregate, no re-run
+```
+
+Presets: `ablation` (fixed alpha vs run-wide budget vs budget + rotation),
+`adversarial` (same, proposals dominated by candidates that overfit a fixed
+held-out set), `methods` (Hoeffding vs Bernstein), `schedules` (uniform /
+geometric / Riemann). A custom `--config` file is a JSON list of
+`ExperimentConfig` fields (`name`, `spend`, `rotate`, `schedule`, `method`,
+`alpha`, `plan_cycles`, `n`, `mix`, ...).
+
+Each run is reproducible from (config, seed). Output directory:
+`results.json` (every cycle), `config.json`, and the table view of every chart:
+`summary.csv`, `summary.md`, `curves.csv`; plots in `plots/`: `overview.png`,
+`summary.png` (P(any false accept) against the run-wide budget, false- and
+true-accept rates), and one line chart per metric (knowledge, replay, safety,
+cumulative false accepts, cumulative alpha charged).
+
+Statistics: Student-t intervals across seeds for curves and final metrics;
+Wilson intervals for rates. **P(any false accept)** (share of runs that accepted
+at least one bad candidate) is the quantity the run-wide budget bounds and uses
+one trial per run, so it is the cleanest number; the pooled false/true-accept
+rates treat candidates as independent, which they are not, so read their
+intervals as indicative. Early-stopped runs are carried forward at their last
+value. Results describe this synthetic world only. Plotting needs `matplotlib`;
+each setup keeps one colour across figures and at most six setups fit a figure.
 
 ### Synthetic benchmark
 
