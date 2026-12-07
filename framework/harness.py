@@ -8,6 +8,7 @@ Pipeline per cycle:
   Collect → Estimate Utility → Route → Distill → Verify → Gate
 """
 import logging
+import re
 import sys
 import time
 from typing import List, Dict, Optional, Callable
@@ -21,6 +22,15 @@ from .verification import CandidateCapabilityVerifier
 from .evolution_gate import VerifiedEvolutionGate, GateDecision
 
 logger = logging.getLogger(__name__)
+
+# Tolerant "ACTION: ..." / "OUTCOME: ..." line parsers: any case, optional
+# markdown decoration ("**Action:** x", "- ACTION: x", "> Action: x").
+def _field_re(name: str):
+    return re.compile(
+        rf"^[\s>*#_\-]*{name}[\s*_]*:[\s*_]*(.+?)[\s*_]*$", re.I | re.M)
+
+_ACTION_RE = _field_re("action")
+_OUTCOME_RE = _field_re("outcome")
 
 
 class AgentHarness:
@@ -54,8 +64,8 @@ class AgentHarness:
         self._agent_fn = agent_fn or self._default_agent_fn
 
         # Counters for degraded LLM behaviour (so it is visible, not silent)
-        self.fallback_count = 0       # LLM call failed -> mock agent used
-        self.malformed_reply_count = 0  # reply lacked ACTION:/OUTCOME: lines
+        self.fallback_count = 0         # mock agent used in place of the LLM
+        self.malformed_reply_count = 0  # ...of which: reply lacked ACTION:/OUTCOME:
 
     # -- Agent step ----------------------------------------------------------
 
@@ -161,23 +171,17 @@ class AgentHarness:
                 messages=[{"role": "user", "content": prompt}]
             )
             text = resp.content[0].text.strip()
-            action_part = ""
-            outcome_part = ""
-            for line in text.split("\n"):
-                if line.startswith("ACTION:"):
-                    action_part = line[7:].strip()
-                elif line.startswith("OUTCOME:"):
-                    outcome_part = line[8:].strip()
-            if not action_part or not outcome_part:
+            m_action, m_outcome = _ACTION_RE.search(text), _OUTCOME_RE.search(text)
+            if not (m_action and m_outcome):
+                # Don't invent the missing half: a fabricated outcome would
+                # enter the pipeline as if the agent had produced it.
+                missing = " and ".join(n for n, m in (("ACTION:", m_action),
+                                                      ("OUTCOME:", m_outcome)) if not m)
                 self.malformed_reply_count += 1
-                logger.warning(
-                    "LLM agent reply missing %s; filling defaults",
-                    " and ".join(n for n, v in (("ACTION:", action_part),
-                                                ("OUTCOME:", outcome_part)) if not v))
-            if not action_part:
-                action_part = text[:100]
-            if not outcome_part:
-                outcome_part = "Task completed."
+                self.fallback_count += 1
+                logger.warning("LLM agent reply missing %s; using mock agent", missing)
+                return self._mock_agent(task, capabilities)
+            action_part, outcome_part = m_action.group(1), m_outcome.group(1)
             reward = 0.75
             return action_part, outcome_part, reward
         except Exception as e:

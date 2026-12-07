@@ -65,7 +65,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (180 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (184 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -102,4 +102,4 @@ The suite (180 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests
 - **Persistent store**: pass `CapabilityStore(db_path="research.db")`.
 - **Tune thresholds**: adjust δ, τ_F, τ_R, τ_C in `CandidateCapabilityVerifier.__init__`.
 - **Reproducibility**: `CandidateCapabilityVerifier(seed=...)` controls the simulated samples.
-- **LLM fallbacks**: if an LLM call fails or returns unparseable output, the estimator, distiller and harness fall back to heuristics/mock and log a warning (`framework.*` loggers). The estimator, distiller and harness expose `fallback_count`; the harness also counts replies missing `ACTION:`/`OUTCOME:` lines in `malformed_reply_count`.
+- **LLM fallbacks**: if an LLM call fails or returns unparseable output, the estimator, distiller and harness fall back to heuristics/mock and log a warning (`framework.*` loggers). The estimator, distiller and harness expose `fallback_count`; the harness also counts, in `malformed_reply_count`, LLM replies missing `ACTION:`/`OUTCOME:` lines. Such replies are discarded in favour of the mock agent rather than filled with invented text.

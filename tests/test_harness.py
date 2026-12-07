@@ -87,9 +87,11 @@ def test_default_agent_with_llm_parses_action_and_outcome(store):
     assert (e.action, e.outcome, e.reward) == ("do the thing", "it worked", 0.75)
 
 
-def test_default_agent_with_llm_unformatted_reply(store):
-    e = make(store, llm_client=FakeClient("just some text")).step("t")
-    assert e.action == "just some text" and e.outcome == "Task completed."
+def test_default_agent_with_llm_unformatted_reply_uses_mock_not_invented_text(store):
+    e = make(store, llm_client=FakeClient("just some text")).step("same task")
+    ref = make(store).step("same task")
+    assert (e.action, e.outcome, e.reward) == (ref.action, ref.outcome, ref.reward)
+    assert e.outcome != "Task completed."
 
 
 def test_llm_agent_error_falls_back_to_mock_and_logs(store, caplog):
@@ -127,12 +129,28 @@ def test_llm_failure_increments_fallback_count(store):
     ("ACTION: do it", "OUTCOME:"),
     ("OUTCOME: done", "ACTION:"),
 ])
-def test_malformed_llm_reply_is_logged_and_counted(store, caplog, reply, missing):
+def test_malformed_llm_reply_is_logged_counted_and_uses_mock(store, caplog, reply, missing):
     h = make(store, llm_client=FakeClient(reply))
     with caplog.at_level("WARNING", logger="framework.harness"):
-        h.step("t")
-    assert h.malformed_reply_count == 1 and h.fallback_count == 0
-    assert missing in caplog.text
+        e = h.step("same task")
+    assert h.malformed_reply_count == 1 and h.fallback_count == 1
+    assert missing in caplog.text and "mock agent" in caplog.text
+    ref = make(store).step("same task")
+    assert (e.action, e.outcome) == (ref.action, ref.outcome)
+
+
+@pytest.mark.parametrize("reply", [
+    "action: lower x\noutcome: lower y",
+    "**Action:** bold x\n**Outcome:** bold y",
+    "- ACTION: bullet x\n- OUTCOME: bullet y",
+    "Sure!\nACTION:   spaced x  \n\nOUTCOME:  spaced y  ",
+])
+def test_lenient_parsing_accepts_common_formatting(store, reply):
+    h = make(store, llm_client=FakeClient(reply))
+    e = h.step("t")
+    assert h.fallback_count == 0 and h.malformed_reply_count == 0
+    assert e.action.endswith("x") and e.outcome.endswith("y")
+    assert e.action == e.action.strip() and "*" not in e.action + e.outcome
 
 
 def test_well_formed_reply_and_offline_mock_are_not_degraded(store, caplog):
