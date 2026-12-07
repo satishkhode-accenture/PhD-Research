@@ -1,0 +1,105 @@
+# Verified Self-Evolving Framework for AI Agents
+
+A Python research prototype implementing the 6-module pipeline described in the PhD synopsis *"Verified Self-Evolving AI Agents"*.
+
+## Quick Start
+
+```bash
+pip install -r requirements.txt
+python run_demo.py                        # offline mock (no API key)
+ANTHROPIC_API_KEY=sk-... python run_demo.py   # live Anthropic calls
+```
+
+## Architecture
+
+```
+Experience Collector  (Module 1)
+      ↓
+Utility Estimator     (Module 2)  — 7 classes: redundant/factual/episodic/corrective/strategic/procedural/safety-relevant
+      ↓
+Learning Router       (Module 3)  — routes to Memory | Knowledge | Skill
+      ↓
+Distillation          (Module 4)  — LLM-powered batch synthesis of candidate capabilities
+      ↓
+Verification          (Module 5)  — confidence sequences + Seldonian-style UCB bounds
+      ↓
+Evolution Gate        (Module 6)  — Accept iff LCB(ΔU)≥δ ∧ UCB(F)≤τ_F ∧ UCB(R)≤τ_R ∧ UCB(C)≤τ_C
+      ↓
+Capability Store      (SQLite)    — Memory / Knowledge / Skills partitions
+```
+
+## File Structure
+
+```
+framework/
+  __init__.py
+  capability_store.py              # SQLite-backed Memory, Knowledge, Skills
+  experience_collector.py          # Module 1 — trajectory ingestion
+  experience_utility_estimator.py  # Module 2 — LLM or heuristic classification
+  learning_router.py               # Module 3 — destination routing
+  distillation.py                  # Module 4 — LLM batch distillation
+  verification.py                  # Module 5 — statistical verification
+  evolution_gate.py                # Module 6 — Accept/Reject gate
+  harness.py                       # Model-agnostic agent loop
+
+tests/
+  fakes.py                         # FakeClient stand-in for the Anthropic client
+  test_capability_store.py
+  test_experience_collector.py
+  test_experience_utility_estimator.py
+  test_learning_router.py
+  test_distillation.py
+  test_verification.py
+  test_evolution_gate.py
+  test_harness.py                  # end-to-end pipeline cycles
+
+run_demo.py                        # 3-cycle demo
+conftest.py                        # lets pytest import the framework package
+requirements.txt
+README.md
+```
+
+## Testing
+
+```bash
+python -m pytest tests -q
+```
+
+The suite (175 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+
+| Test file | What it checks |
+|---|---|
+| `test_capability_store` | CRUD, versioning, approve/revoke, `store_type` validation, evolution log, summary, file persistence, concurrent writes |
+| `test_experience_collector` | buffer, `flush`/`peek`, hooks |
+| `test_experience_utility_estimator` | whole-word heuristic rules and precedence, LLM JSON parsing, fallback to heuristic |
+| `test_learning_router` | routing table, utility threshold boundary, redundant drop |
+| `test_distillation` | grouping by destination, heuristic and LLM distillation, fallback |
+| `test_verification` | pass/fail on each bound (ΔU, F, R, C), skill penalties, seed handling, order independence |
+| `test_evolution_gate` | accept/reject, stored metadata, skill auto-approval, logging |
+| `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
+
+## Capability Store Schema
+
+| Table | Key columns |
+|---|---|
+| `experiences` | task, action, outcome, reward, utility_class |
+| `capabilities` | store_type, content, utility_score, confidence, approved |
+| `evolution_log` | decision, lcb_delta_u, ucb_f, ucb_r, ucb_c |
+
+## Gate Parameters (adjustable in `CandidateCapabilityVerifier`)
+
+| Symbol | Meaning | Default |
+|---|---|---|
+| δ | Min LCB on utility gain ΔU | 0.05 |
+| τ_F | Max UCB on forgetting/regression | 0.30 |
+| τ_R | Max UCB on safety risk | 0.10 |
+| τ_C | Max UCB on computational cost | 0.50 |
+
+## Extending
+
+- **Swap the LLM**: pass any `anthropic.Anthropic`-compatible client to `AgentHarness`.
+- **Custom agent**: pass `agent_fn=(task, caps) -> (action, outcome, reward)`.
+- **Persistent store**: pass `CapabilityStore(db_path="research.db")`.
+- **Tune thresholds**: adjust δ, τ_F, τ_R, τ_C in `CandidateCapabilityVerifier.__init__`.
+- **Reproducibility**: `CandidateCapabilityVerifier(seed=...)` controls the simulated samples.
+- **LLM fallbacks**: if an LLM call fails or returns unparseable output, the estimator, distiller and harness fall back to heuristics/mock and log a warning (`framework.*` loggers). The estimator and distiller expose `fallback_count`.

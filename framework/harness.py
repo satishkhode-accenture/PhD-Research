@@ -1,0 +1,208 @@
+"""Agent Harness — the model-agnostic agent loop.
+
+Wires the 6 pipeline modules together and drives a simple task-solving agent.
+The LLM client is injected; swapping it changes the model without touching
+any module.
+
+Pipeline per cycle:
+  Collect → Estimate Utility → Route → Distill → Verify → Gate
+"""
+import logging
+import sys
+import time
+from typing import List, Dict, Optional, Callable
+
+from .capability_store import CapabilityStore
+from .experience_collector import ExperienceCollector, Experience
+from .experience_utility_estimator import ExperienceUtilityEstimator
+from .learning_router import LearningRouter
+from .distillation import ExperienceToCapabilityDistiller
+from .verification import CandidateCapabilityVerifier
+from .evolution_gate import VerifiedEvolutionGate, GateDecision
+
+logger = logging.getLogger(__name__)
+
+
+class AgentHarness:
+    """
+    Wraps an LLM client and drives the full 6-stage pipeline.
+
+    agent_fn: (task, capabilities) -> (action, outcome, reward)
+    """
+
+    def __init__(
+        self,
+        llm_client=None,
+        capability_store: CapabilityStore = None,
+        utility_model: str = "claude-haiku-5-5",
+        distill_model: str = "claude-haiku-5-5",
+        agent_fn: Callable = None,
+        verbose: bool = True,
+    ):
+        self._client = llm_client
+        self._store = capability_store or CapabilityStore()
+        self._verbose = verbose
+
+        # Pipeline stages
+        self.collector = ExperienceCollector()
+        self.estimator = ExperienceUtilityEstimator(llm_client, utility_model)
+        self.router = LearningRouter()
+        self.distiller = ExperienceToCapabilityDistiller(llm_client, distill_model)
+        self.verifier = CandidateCapabilityVerifier()
+        self.gate = VerifiedEvolutionGate(self._store)
+
+        self._agent_fn = agent_fn or self._default_agent_fn
+
+    # -- Agent step ----------------------------------------------------------
+
+    def step(self, task: str) -> Experience:
+        """Run one agent step: query agent, collect experience."""
+        caps = self._store.get_capabilities()
+        action, outcome, reward = self._agent_fn(task, caps)
+        exp = self.collector.collect(task, action, outcome, reward)
+        self._log(f"  [Collector] task={task!r} reward={reward:.2f}")
+        return exp
+
+    # -- Full pipeline cycle -------------------------------------------------
+
+    def run_cycle(self, cycle_id: int = 1) -> List[GateDecision]:
+        """Flush buffer and run the full 5-stage pipeline on collected experiences."""
+        experiences = self.collector.flush()
+        if not experiences:
+            self._log("  [Harness] No experiences to process.")
+            return []
+
+        self._log(f"\n{'='*60}")
+        self._log(f"  CYCLE {cycle_id}  — {len(experiences)} experience(s)")
+        self._log(f"{'='*60}")
+
+        # Stage 2: Utility Estimation
+        estimates = self.estimator.estimate(experiences)
+        self._log(f"\n  [Module 2] Utility Estimates:")
+        for est in estimates:
+            self._log(f"    • {est.utility_class:16s} score={est.utility_score:.2f}  — {est.reason}")
+
+        # Stage 3: Learning Router
+        routing = self.router.route(estimates)
+        self._log(f"\n  [Module 3] Routing Decisions:")
+        for dec in routing:
+            status = f"→ {dec.destinations}" if dec.routed else "DROPPED"
+            self._log(f"    • {status:30s}  {dec.reason}")
+
+        # Stage 4: Distillation — build exp_id_map from routing decisions
+        exp_id_map = {}
+        for dec in routing:
+            if dec.routed:
+                exp_id = self._store.store_experience(
+                    task=dec.estimate.experience.task,
+                    action=dec.estimate.experience.action,
+                    outcome=dec.estimate.experience.outcome,
+                    reward=dec.estimate.experience.reward,
+                    utility_class=dec.estimate.utility_class
+                )
+                exp_id_map[id(dec)] = exp_id
+
+        candidates = self.distiller.distill(routing, exp_id_map)
+        self._log(f"\n  [Module 4] Distilled Candidates: {len(candidates)}")
+        for cand in candidates:
+            snippet = cand.content[:80].replace("\n", " ")
+            self._log(f"    • dest={cand.destination:10s} conf={cand.confidence:.2f}  {snippet!r}…")
+
+        # Stage 5: Verification
+        verifications = self.verifier.verify(candidates)
+        self._log(f"\n  [Module 5] Verification Results:")
+        for vr in verifications:
+            status = "PASS" if vr.passed else "FAIL"
+            self._log(
+                f"    • [{status}] {vr.candidate.destination:10s} "
+                f"LCB(ΔU)={vr.lcb_delta_u:.3f}  UCB(F)={vr.ucb_f:.3f}  "
+                f"UCB(R)={vr.ucb_r:.3f}  UCB(C)={vr.ucb_c:.3f}"
+            )
+            self._log(f"           reason: {vr.reason}")
+
+        # Stage 6: Evolution Gate
+        decisions = self.gate.apply(verifications)
+        self._log(f"\n  [Module 6] Gate Decisions:")
+        for gd in decisions:
+            icon = "✓ ACCEPT" if gd.decision == "ACCEPT" else "✗ REJECT"
+            dest = gd.verification.candidate.destination
+            cap = f" → cap_id={gd.capability_id}" if gd.capability_id else ""
+            self._log(f"    • {icon}  {dest:10s}{cap}  ({gd.reason})")
+
+        return decisions
+
+    # -- Default LLM-backed agent function -----------------------------------
+
+    def _default_agent_fn(self, task: str, capabilities: list):
+        """Simple LLM agent that uses the Capability Store context."""
+        if self._client is None:
+            # Offline mock agent for testing without API key
+            return self._mock_agent(task, capabilities)
+
+        cap_context = ""
+        if capabilities:
+            snippets = [f"- [{c['store_type']}] {c['content'][:120]}" for c in capabilities[:5]]
+            cap_context = "Available capabilities:\n" + "\n".join(snippets) + "\n\n"
+
+        prompt = (
+            f"{cap_context}Task: {task}\n\n"
+            "Provide a concise action to solve this task (1-2 sentences), "
+            "then describe the expected outcome (1 sentence). "
+            "Format: ACTION: <action>\\nOUTCOME: <outcome>"
+        )
+        try:
+            resp = self._client.messages.create(
+                model="claude-haiku-5-5",
+                max_tokens=256,
+                messages=[{"role": "user", "content": prompt}]
+            )
+            text = resp.content[0].text.strip()
+            action_part = ""
+            outcome_part = ""
+            for line in text.split("\n"):
+                if line.startswith("ACTION:"):
+                    action_part = line[7:].strip()
+                elif line.startswith("OUTCOME:"):
+                    outcome_part = line[8:].strip()
+            if not action_part:
+                action_part = text[:100]
+            if not outcome_part:
+                outcome_part = "Task completed."
+            reward = 0.75
+            return action_part, outcome_part, reward
+        except Exception as e:
+            logger.warning("LLM agent call failed (%s: %s); using mock agent",
+                           type(e).__name__, e)
+            return self._mock_agent(task, capabilities)
+
+    def _mock_agent(self, task: str, capabilities: list):
+        """Deterministic mock agent for offline/testing use."""
+        import hashlib
+        h = int(hashlib.md5(task.encode()).hexdigest()[:4], 16)
+        actions = [
+            "Analysed the problem and decomposed it into sub-tasks.",
+            "Retrieved relevant prior knowledge and applied it systematically.",
+            "Identified the key constraint and designed a targeted solution.",
+            "Applied a step-by-step procedure learned from prior experience.",
+            "Consulted factual knowledge base and selected optimal approach.",
+        ]
+        outcomes = [
+            "Task completed successfully with high confidence.",
+            "Solution verified against known constraints; outcome correct.",
+            "Procedure executed; output matches expected specification.",
+            "Corrective action applied; prior error avoided.",
+            "Strategic insight applied; efficiency improved by 20%.",
+        ]
+        rewards = [0.85, 0.72, 0.90, 0.68, 0.95]
+        idx = h % len(actions)
+        return actions[idx], outcomes[idx], rewards[idx]
+
+    def _log(self, msg: str):
+        if self._verbose:
+            try:
+                print(msg)
+            except UnicodeEncodeError:
+                # Console encoding (e.g. cp1252 on Windows) can't represent
+                # some symbols; degrade gracefully instead of crashing.
+                enc = getattr(sys.stdout, "encoding", None) or "ascii"
+                print(msg.encode(enc, errors="replace").decode(enc))
