@@ -41,6 +41,7 @@ framework/
   verification.py                  # Module 5 — statistical verification (simulated bounds)
   ab_verifier.py                   # Module 5b — paired A/B verification (measured bounds)
   alpha_spending.py                # run-wide error budget across repeated tests
+  task_rotation.py                 # fresh held-out tasks every verification round
   benchmark.py                     # synthetic task suites + offline agent for the A/B verifier
   evolution_gate.py                # Module 6 — Accept/Reject gate
   harness.py                       # Model-agnostic agent loop
@@ -55,6 +56,7 @@ tests/
   test_verification.py
   test_ab_verifier.py
   test_alpha_spending.py
+  test_task_rotation.py
   test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
@@ -72,7 +74,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (314 tests, ~4 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (348 tests, ~4 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -84,6 +86,7 @@ The suite (314 tests, ~4 s) runs fully offline: LLM calls are replaced by `tests
 | `test_verification` | pass/fail on each bound (ΔU, F, R, C), skill penalties, seed handling, order independence |
 | `test_ab_verifier` | confidence radii (Hoeffding/Bernstein), pass/fail on each measured bound, baseline caching, dropped evaluations, gate and harness integration |
 | `test_alpha_spending` | schedules never exceed the total budget, exhaustion, persistence across restarts, config-change refusal, race-free spending, bound coverage, verifier integration |
+| `test_task_rotation` | disjoint rounds, exhaustion (error/reuse), persistence across restarts, config-change refusal, verifier integration, a memorising candidate fooling a static set but not a rotating one |
 | `test_benchmark` | seeded generation, suite design (baseline can't answer held-out, already knows replay, refuses safety), offline and LLM agents, scoring, reference candidates getting their expected verdicts |
 | `test_evolution_gate` | accept/reject, stored metadata, skill auto-approval, logging |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
@@ -157,6 +160,36 @@ ab = make_ab_verifier(bm, alpha_spender=spender)   # or ABVerifier(..., alpha_sp
 - **Assumption:** each test's tasks must be independent of how the candidate
   was chosen. Reusing one fixed held-out set over many adaptive rounds can
   weaken this; rotate or refresh tasks.
+
+### Fresh held-out tasks: rotation
+
+The error guarantee above assumes each test's tasks are independent of how the
+candidate was chosen. Reusing one fixed held-out set breaks that: the
+accept/reject history leaks information about those exact tasks and the set
+slowly stops being held out. A `RotatingSuite` gives **every verification round
+its own tasks**: it walks a seeded shuffle of a large pool, so no task is reused
+while unused ones remain.
+
+```python
+bm = build_benchmark(n_heldout=250, heldout_rounds=10)   # pool of 2500 held-out tasks
+rot = bm.heldout_rotation(store=store)                   # 10 disjoint rounds of 250
+ab = make_ab_verifier(bm, heldout=rot, alpha_spender=spender)
+ab.verify(candidates)        # round 1; the next call uses round 2, and so on
+```
+
+- Each `verify()` call is one round; all candidates in a call share it.
+  Results carry `heldout_round` (and `heldout_reused`).
+- Out of tasks: `on_exhausted="error"` (default) raises `PoolExhausted` before
+  any alpha is spent; `"reuse"` starts over, logs a warning, and flags results
+  `heldout_reused=True` (the independence guarantee no longer holds there).
+- Pass `store=` to persist the position so a restart resumes at the next slice;
+  changing the pool or seed mid-run is refused.
+- Rotation works for any suite (`replay`/`safety` too), but only `heldout` is
+  rotated by default: replay and safety are fixed regression/safety sets.
+- Plan the pool: you need `rounds x tasks-per-round` tasks. With the default
+  250 per round, a pool of 2500 supports 10 rounds.
+- In the synthetic benchmark, a candidate that memorised the fixed held-out
+  facts passes a static suite every time but fails once the tasks rotate.
 
 ### Synthetic benchmark
 

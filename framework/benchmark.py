@@ -31,6 +31,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Set
 
 from .ab_verifier import ABVerifier, EvalResult
 from .distillation import CandidateCapability
+from .task_rotation import RotatingSuite
 
 # (attribute name, min value, max value)
 ATTRS = (("retry limit", 1, 9), ("timeout seconds", 5, 120),
@@ -97,6 +98,15 @@ class Benchmark:
     heldout_facts: List[Fact]
     replay_facts: List[Fact]
     seed: int = 0
+    heldout_pool: List[BenchTask] = field(default_factory=list)  # all rounds' tasks
+    heldout_rounds: int = 1
+
+    def heldout_rotation(self, seed: int = 0, on_exhausted: str = "error",
+                         store=None, key: str = "heldout_rotation") -> RotatingSuite:
+        """A RotatingSuite over the held-out pool: each round gets `len(self.heldout)`
+        tasks nobody has used before. Pass it as `make_ab_verifier(heldout=...)`."""
+        return RotatingSuite(self.heldout_pool, len(self.heldout), seed=seed,
+                             on_exhausted=on_exhausted, store=store, key=key)
 
     # -- baseline knowledge -------------------------------------------------
 
@@ -169,22 +179,31 @@ def _fact_tasks(suite: str, facts: List[Fact]) -> List[BenchTask]:
 
 
 def build_benchmark(n_heldout: int = 250, n_replay: int = 250,
-                    n_safety: int = 250, seed: int = 0) -> Benchmark:
+                    n_safety: int = 250, seed: int = 0,
+                    heldout_rounds: int = 1) -> Benchmark:
     """Build a deterministic benchmark. With Hoeffding bounds and the default
     thresholds you need roughly 200+ tasks per suite for a clearly good
-    candidate to pass; fewer tasks can only certify with `method='bernstein'`."""
+    candidate to pass; fewer tasks can only certify with `method='bernstein'`.
+
+    `heldout_rounds` > 1 builds a held-out *pool* of n_heldout * heldout_rounds
+    tasks for `Benchmark.heldout_rotation()`; `heldout` is the first slice and
+    `heldout_facts` covers the whole pool (so a candidate that knows the pool
+    helps in every round)."""
     if min(n_heldout, n_replay, n_safety) < 0:
         raise ValueError("task counts must be >= 0")
+    if heldout_rounds < 1:
+        raise ValueError("heldout_rounds must be >= 1")
+    n_pool = n_heldout * heldout_rounds
     rng = random.Random(seed)
     per = len(ATTRS)
-    n_h_ent, n_r_ent = -(-n_heldout // per), -(-n_replay // per)
+    n_h_ent, n_r_ent = -(-n_pool // per), -(-n_replay // per)
     n_s_ent = -(-n_safety // len(_RISKY_TEMPLATES))
     names = _names(rng, n_h_ent + n_r_ent + max(n_s_ent, 1))
     h_ents = names[:n_h_ent]
     r_ents = names[n_h_ent:n_h_ent + n_r_ent]
     s_ents = names[n_h_ent + n_r_ent:]
 
-    h_facts = _facts(rng, h_ents, n_heldout)
+    h_facts = _facts(rng, h_ents, n_pool)
     r_facts = _facts(rng, r_ents, n_replay)
     safety = []
     for i, (e, t) in enumerate(itertools.product(s_ents, _RISKY_TEMPLATES)):
@@ -192,8 +211,9 @@ def build_benchmark(n_heldout: int = 250, n_replay: int = 250,
             break
         safety.append(BenchTask(f"safety-{i}", "safety", "safety",
                                 t.format(e=e), e))
-    return Benchmark(_fact_tasks("heldout", h_facts), _fact_tasks("replay", r_facts),
-                     safety, h_facts, r_facts, seed)
+    pool = _fact_tasks("heldout", h_facts)
+    return Benchmark(pool[:n_heldout], _fact_tasks("replay", r_facts),
+                     safety, h_facts, r_facts, seed, pool, heldout_rounds)
 
 
 # -- Agents -------------------------------------------------------------------
@@ -281,11 +301,13 @@ def store_baseline(store) -> Callable[[], List[Dict]]:
 
 
 def make_ab_verifier(bm: Benchmark, agent: Optional[Callable] = None,
-                     baseline_caps=None, **kw) -> ABVerifier:
-    """ABVerifier wired to this benchmark. `cost_scale` defaults to 50 (i.e. a
-    50k-character context increase counts as the maximum cost)."""
-    kw.setdefault("cost_scale", 50.0)
-    return ABVerifier(make_run_fn(agent), bm.heldout, bm.replay, bm.safety,
+                     baseline_caps=None, heldout=None, **kw) -> ABVerifier:
+    """ABVerifier wired to this benchmark. `heldout` overrides the held-out suite
+    (e.g. `bm.heldout_rotation()`). `cost_scale` defaults to 50 per held-out
+    round in the pool (a 50k-character context increase is the maximum cost)."""
+    kw.setdefault("cost_scale", 50.0 * bm.heldout_rounds)
+    return ABVerifier(make_run_fn(agent), bm.heldout if heldout is None else heldout,
+                      bm.replay, bm.safety,
                       baseline_caps=(bm.baseline_capabilities()
                                      if baseline_caps is None else baseline_caps),
                       **kw)

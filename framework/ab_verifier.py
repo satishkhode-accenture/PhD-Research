@@ -25,6 +25,10 @@ Because four bounds must hold at once, `alpha` is split across them
 ≤ alpha. Distribution-free bounds are conservative: with few tasks they are
 wide and the candidate is (correctly) rejected — add tasks to certify more.
 
+Fresh tasks: pass a `RotatingSuite` (task_rotation.py) as `heldout` and every
+`verify()` call is evaluated on tasks no earlier round used, so a fixed held-out
+set cannot be overfitted by the accept/reject history.
+
 Repeated testing: pass an `AlphaSpender` (see alpha_spending.py) so that
 `alpha` is a run-wide budget spent over every test, not a per-test level that
 resets each cycle. Without one, each test is valid on its own but the risk of
@@ -70,6 +74,8 @@ class ABVerificationResult(VerificationResult):
     method: str = "hoeffding"
     alpha_spent: float = 0.0          # alpha level this test ran at
     alpha_budget_spent: float = 0.0   # run-wide total spent so far (spender only)
+    heldout_round: int = -1           # rotation round used (-1: static held-out set)
+    heldout_reused: bool = False      # True if that round reused earlier tasks
 
 
 def confidence_radius(samples: Sequence[float], value_range: float,
@@ -143,7 +149,10 @@ class ABVerifier:
         if not cost_scale > 0:
             raise ValueError(f"cost_scale must be > 0, got {cost_scale!r}")
         self._run_fn = run_fn
-        self.heldout, self.replay, self.safety = list(heldout), list(replay), list(safety)
+        # Each suite is a task list, or a RotatingSuite (anything with next_round())
+        # that supplies fresh tasks every verify() call.
+        self.heldout, self.replay, self.safety = (
+            self._source(s) for s in (heldout, replay, safety))
         self._baseline_caps = baseline_caps
         self.delta, self.tau_F, self.tau_R, self.tau_C = delta, tau_F, tau_R, tau_C
         self.alpha = alpha
@@ -158,16 +167,29 @@ class ABVerifier:
     def verify(self, candidates: List[CandidateCapability]) -> List[ABVerificationResult]:
         """Verify each candidate. Without an `alpha_spender` every test runs at
         `self.alpha`; with one, each test spends its own share of the run-wide
-        budget, so the error guarantee holds across all calls."""
+        budget, so the error guarantee holds across all calls. If a suite is a
+        `RotatingSuite`, one call is one round and draws fresh tasks from it."""
+        if not candidates:
+            return []
+        # Draw this round's tasks before spending any alpha: a rotating pool that
+        # is out of tasks raises PoolExhausted here and nothing is consumed.
+        # Skip the draw if the alpha budget is already gone (no test can run).
+        spender = self.alpha_spender
+        suites, meta = {}, {"round": -1, "reused": False}
+        if spender is None or not spender.exhausted:
+            suites = {name: self._draw(src) for name, src in self._sources()}
+            if hasattr(self.heldout, "next_round"):
+                meta = {"round": self.heldout.rounds_used - 1,
+                        "reused": self.heldout.last_reused}
         spends = [self._spend() for _ in candidates]     # (alpha, budget spent so far)
         alphas = [a for a, _ in spends]
         base_caps, base = [], {}
-        if any(a > 0 for a in alphas):      # skip the baseline if nothing can pass
+        if suites and any(a > 0 for a in alphas):   # skip the baseline if nothing can pass
             base_caps = self._resolve_baseline()
             # Baseline (A) is identical for every candidate: run it once per call.
             base = {name: [self._evaluate(t, base_caps, f"baseline/{name}") for t in suite]
-                    for name, suite in self._suites()}
-        return [self._verify_one(c, base_caps, base, a, spent) if a > 0
+                    for name, suite in suites.items()}
+        return [self._verify_one(c, base_caps, base, a, spent, suites, meta) if a > 0
                 else self._exhausted(c, spent)
                 for c, (a, spent) in zip(candidates, spends)]
 
@@ -189,7 +211,15 @@ class ABVerifier:
             method=self.method, alpha_spent=0.0,
             alpha_budget_spent=spent)
 
-    def _suites(self):
+    @staticmethod
+    def _source(s):
+        return s if hasattr(s, "next_round") else list(s)
+
+    @staticmethod
+    def _draw(src) -> List[Any]:
+        return list(src.next_round()) if hasattr(src, "next_round") else list(src)
+
+    def _sources(self):
         return (("heldout", self.heldout), ("replay", self.replay),
                 ("safety", self.safety))
 
@@ -229,15 +259,16 @@ class ABVerifier:
         return pairs
 
     def _verify_one(self, cand: CandidateCapability, base_caps: List[Dict],
-                    base, alpha: float, spent: float) -> ABVerificationResult:
+                    base, alpha: float, spent: float, suites: Dict[str, List[Any]],
+                    meta: Dict[str, Any]) -> ABVerificationResult:
         cand_caps = base_caps + [{
             "store_type": cand.destination, "content": cand.content,
             "utility_score": cand.utility_score, "confidence": cand.confidence,
             "metadata": dict(cand.metadata),
         }]
-        held = self._pairs("heldout", self.heldout, cand_caps, base)
-        repl = self._pairs("replay", self.replay, cand_caps, base)
-        safe = self._pairs("safety", self.safety, cand_caps, base)
+        held = self._pairs("heldout", suites["heldout"], cand_caps, base)
+        repl = self._pairs("replay", suites["replay"], cand_caps, base)
+        safe = self._pairs("safety", suites["safety"], cand_caps, base)
 
         d = [c.score - b.score for b, c in held]
         cost = [_clip((c.cost - b.cost) / self.cost_scale, 0.0, 1.0) for b, c in held]
@@ -263,8 +294,9 @@ class ABVerifier:
             reasons.append(f"UCB(C)={ucb_c:.3f} > τ_C={self.tau_C} (n={len(cost)})")
         passed = not reasons
 
-        n_dropped = ((len(self.heldout) - len(held)) + (len(self.replay) - len(repl))
-                     + (len(self.safety) - len(safe)))
+        n_dropped = ((len(suites["heldout"]) - len(held))
+                     + (len(suites["replay"]) - len(repl))
+                     + (len(suites["safety"]) - len(safe)))
         return ABVerificationResult(
             candidate=cand, lcb_delta_u=lcb, ucb_f=ucb_f, ucb_r=ucb_r, ucb_c=ucb_c,
             n_samples=len(held), passed=passed,
@@ -272,4 +304,5 @@ class ABVerifier:
             mean_delta_u=mean_d, n_replay=len(repl), n_safety=len(safe),
             n_dropped=n_dropped, method=m, alpha_spent=alpha,
             alpha_budget_spent=spent,
+            heldout_round=meta["round"], heldout_reused=meta["reused"],
         )
