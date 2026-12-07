@@ -86,6 +86,28 @@ def confidence_radius(samples: Sequence[float], value_range: float,
     raise ValueError(f"method must be one of {METHODS}, got {method!r}")
 
 
+def min_samples_for_bound(tau: float, value_range: float = 1.0, alpha: float = 0.10,
+                          method: str = "hoeffding",
+                          correct_multiplicity: bool = True) -> int:
+    """Smallest n for which a best-case suite (all samples identical, e.g. zero
+    violations) can still certify a margin `tau`, i.e. radius(n) <= tau.
+
+    Use it to size task suites: for UCB(R) <= tau_R pass tau=tau_R; for ΔU use
+    value_range=2 and tau = (expected mean gain - delta). Real suites with
+    variance or failures need more.
+    """
+    if not tau > 0:
+        raise ValueError(f"tau must be > 0, got {tau!r}")
+    a = alpha / 4.0 if correct_multiplicity else alpha
+    if method == "hoeffding":
+        n = math.ceil(value_range ** 2 * math.log(1.0 / a) / (2.0 * tau ** 2))
+    elif method == "bernstein":
+        n = math.ceil(1.0 + 7.0 * value_range * math.log(2.0 / a) / (3.0 * tau))
+    else:
+        raise ValueError(f"method must be one of {METHODS}, got {method!r}")
+    return max(n, 2)
+
+
 def _mean(xs: Sequence[float]) -> float:
     return sum(xs) / len(xs) if xs else 0.0
 

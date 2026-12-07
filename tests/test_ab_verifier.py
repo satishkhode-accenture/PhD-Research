@@ -284,3 +284,28 @@ def test_harness_uses_injected_ab_verifier():
 def test_harness_default_verifier_unchanged(tmp_path):
     from framework.verification import CandidateCapabilityVerifier
     assert isinstance(AgentHarness(verbose=False).verifier, CandidateCapabilityVerifier)
+
+
+# -- Sizing helper -----------------------------------------------------------
+
+from framework.ab_verifier import min_samples_for_bound   # noqa: E402
+
+
+@pytest.mark.parametrize("method", ["hoeffding", "bernstein"])
+@pytest.mark.parametrize("tau,rng", [(0.1, 1.0), (0.3, 1.0), (0.2, 2.0)])
+def test_min_samples_is_tight(method, tau, rng):
+    n = min_samples_for_bound(tau, rng, 0.10, method)
+    a = 0.10 / 4
+    assert confidence_radius([0.0] * n, rng, a, method) <= tau
+    assert confidence_radius([0.0] * (n - 1), rng, a, method) > tau
+
+
+def test_min_samples_respects_alpha_multiplicity_and_validation():
+    base = min_samples_for_bound(0.1)
+    assert min_samples_for_bound(0.1, alpha=0.01) > base
+    assert min_samples_for_bound(0.1, correct_multiplicity=False) < base
+    assert min_samples_for_bound(0.1, method="bernstein") < base
+    with pytest.raises(ValueError):
+        min_samples_for_bound(0.0)
+    with pytest.raises(ValueError):
+        min_samples_for_bound(0.1, method="magic")

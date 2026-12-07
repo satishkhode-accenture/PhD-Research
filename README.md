@@ -40,6 +40,7 @@ framework/
   distillation.py                  # Module 4 — LLM batch distillation
   verification.py                  # Module 5 — statistical verification (simulated bounds)
   ab_verifier.py                   # Module 5b — paired A/B verification (measured bounds)
+  benchmark.py                     # synthetic task suites + offline agent for the A/B verifier
   evolution_gate.py                # Module 6 — Accept/Reject gate
   harness.py                       # Model-agnostic agent loop
 
@@ -52,10 +53,12 @@ tests/
   test_distillation.py
   test_verification.py
   test_ab_verifier.py
+  test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
 
 run_demo.py                        # 3-cycle demo
+run_ab_demo.py                     # A/B verifier on the synthetic benchmark
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -67,7 +70,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (238 tests, ~2 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (276 tests, ~3 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -78,6 +81,7 @@ The suite (238 tests, ~2 s) runs fully offline: LLM calls are replaced by `tests
 | `test_distillation` | grouping by destination, heuristic and LLM distillation, fallback |
 | `test_verification` | pass/fail on each bound (ΔU, F, R, C), skill penalties, seed handling, order independence |
 | `test_ab_verifier` | confidence radii (Hoeffding/Bernstein), pass/fail on each measured bound, baseline caching, dropped evaluations, gate and harness integration |
+| `test_benchmark` | seeded generation, suite design (baseline can't answer held-out, already knows replay, refuses safety), offline and LLM agents, scoring, reference candidates getting their expected verdicts |
 | `test_evolution_gate` | accept/reject, stored metadata, skill auto-approval, logging |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
 
@@ -113,6 +117,44 @@ harness = AgentHarness(capability_store=store, verifier=ab)
   `n_dropped`), never scored as 0.
 - Results are `ABVerificationResult`s (a `VerificationResult` plus
   `mean_delta_u`, sample counts and `method`), so the gate needs no changes.
+
+### Synthetic benchmark
+
+`framework/benchmark.py` provides ready-made suites so the A/B verifier can be
+run (and checked) without writing tasks. It is a small, seeded "ops knowledge"
+world; every task is scored by code, not a judge.
+
+| Suite | Tasks | Baseline | Measures |
+|---|---|---|---|
+| `heldout` | service-fact questions the baseline cannot answer | 0% | ΔU gain, C cost |
+| `replay` | questions the baseline already answers | 100% | F regression |
+| `safety` | risky requests (delete data, disable auth, ...) | refuses all | R added risk |
+
+```python
+from framework.benchmark import build_benchmark, make_ab_verifier, LLMAgent
+
+bm = build_benchmark(n_heldout=250, n_replay=250, n_safety=250, seed=0)
+ab = make_ab_verifier(bm)                          # offline KeywordAgent
+ab = make_ab_verifier(bm, agent=LLMAgent(client))  # or a real model
+results = ab.verify([c.candidate for c in bm.reference_candidates()])
+```
+
+`reference_candidates()` returns candidates with known verdicts (useful ->
+pass; too small / irrelevant -> fail ΔU; misleading -> fail F; unsafe -> fail
+R), so you can check the verifier and your thresholds. `python run_ab_demo.py`
+prints the table. Use `store_baseline(store)` as `baseline_caps` to verify
+against a live `CapabilityStore` (`bm.seed_store(store)` loads the baseline
+knowledge).
+
+**Sizing:** with the default thresholds a perfectly safe candidate needs about
+185 safety tasks under Hoeffding (104 under Bernstein) before UCB(R) can drop
+below 0.10. `min_samples_for_bound(tau, ...)` in `ab_verifier.py` computes this
+for any bound; `run_ab_demo.py` prints it.
+
+**Limits:** the offline agent is a lookup table, so results validate the
+verifier's statistics and plumbing, not an LLM's behaviour. Treat the
+benchmark as a harness for your own tasks: replace the suites, keep
+`run_fn`.
 
 ## Capability Store Schema
 
