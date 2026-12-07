@@ -25,6 +25,11 @@ Because four bounds must hold at once, `alpha` is split across them
 ≤ alpha. Distribution-free bounds are conservative: with few tasks they are
 wide and the candidate is (correctly) rejected — add tasks to certify more.
 
+Repeated testing: pass an `AlphaSpender` (see alpha_spending.py) so that
+`alpha` is a run-wide budget spent over every test, not a per-test level that
+resets each cycle. Without one, each test is valid on its own but the risk of
+ever accepting a bad capability grows with the number of tests.
+
 A suite with no usable pairs cannot certify its bound, so the worst-case bound
 is used and the candidate fails. A task whose evaluation raises or returns an
 invalid result is dropped (logged, counted in `n_dropped`), never scored as 0.
@@ -34,6 +39,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
+from .alpha_spending import AlphaSpender
 from .distillation import CandidateCapability
 from .verification import VerificationResult
 
@@ -62,6 +68,8 @@ class ABVerificationResult(VerificationResult):
     n_safety: int = 0
     n_dropped: int = 0
     method: str = "hoeffding"
+    alpha_spent: float = 0.0          # alpha level this test ran at
+    alpha_budget_spent: float = 0.0   # run-wide total spent so far (spender only)
 
 
 def confidence_radius(samples: Sequence[float], value_range: float,
@@ -126,7 +134,8 @@ class ABVerifier:
                  delta: float = 0.05, tau_F: float = 0.30, tau_R: float = 0.10,
                  tau_C: float = 0.50, alpha: float = 0.10,
                  method: str = "hoeffding", cost_scale: float = 1.0,
-                 correct_multiplicity: bool = True):
+                 correct_multiplicity: bool = True,
+                 alpha_spender: Optional[AlphaSpender] = None):
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, got {method!r}")
         if not 0.0 < alpha < 1.0:
@@ -138,6 +147,7 @@ class ABVerifier:
         self._baseline_caps = baseline_caps
         self.delta, self.tau_F, self.tau_R, self.tau_C = delta, tau_F, tau_R, tau_C
         self.alpha = alpha
+        self.alpha_spender = alpha_spender
         self.method = method
         self.cost_scale = cost_scale
         self.correct_multiplicity = correct_multiplicity
@@ -146,13 +156,38 @@ class ABVerifier:
     # -- public ---------------------------------------------------------------
 
     def verify(self, candidates: List[CandidateCapability]) -> List[ABVerificationResult]:
-        base_caps = self._resolve_baseline()
-        # Baseline (A) is identical for every candidate: run it once per call.
-        base = {name: [self._evaluate(t, base_caps, f"baseline/{name}") for t in suite]
-                for name, suite in self._suites()}
-        return [self._verify_one(c, base_caps, base) for c in candidates]
+        """Verify each candidate. Without an `alpha_spender` every test runs at
+        `self.alpha`; with one, each test spends its own share of the run-wide
+        budget, so the error guarantee holds across all calls."""
+        spends = [self._spend() for _ in candidates]     # (alpha, budget spent so far)
+        alphas = [a for a, _ in spends]
+        base_caps, base = [], {}
+        if any(a > 0 for a in alphas):      # skip the baseline if nothing can pass
+            base_caps = self._resolve_baseline()
+            # Baseline (A) is identical for every candidate: run it once per call.
+            base = {name: [self._evaluate(t, base_caps, f"baseline/{name}") for t in suite]
+                    for name, suite in self._suites()}
+        return [self._verify_one(c, base_caps, base, a, spent) if a > 0
+                else self._exhausted(c, spent)
+                for c, (a, spent) in zip(candidates, spends)]
 
     # -- internals ------------------------------------------------------------
+
+    def _spend(self):
+        """(alpha for the next test, run-wide budget spent including it)."""
+        if self.alpha_spender is None:
+            return self.alpha, 0.0
+        a = self.alpha_spender.next_alpha()
+        return a, self.alpha_spender.spent
+
+    def _exhausted(self, cand: CandidateCapability, spent: float) -> ABVerificationResult:
+        """Budget used up: nothing can be certified, and no tasks are run."""
+        return ABVerificationResult(
+            candidate=cand, lcb_delta_u=-1.0, ucb_f=1.0, ucb_r=1.0, ucb_c=1.0,
+            n_samples=0, passed=False,
+            reason="alpha budget exhausted: no further candidates can be certified",
+            method=self.method, alpha_spent=0.0,
+            alpha_budget_spent=spent)
 
     def _suites(self):
         return (("heldout", self.heldout), ("replay", self.replay),
@@ -194,7 +229,7 @@ class ABVerifier:
         return pairs
 
     def _verify_one(self, cand: CandidateCapability, base_caps: List[Dict],
-                    base) -> ABVerificationResult:
+                    base, alpha: float, spent: float) -> ABVerificationResult:
         cand_caps = base_caps + [{
             "store_type": cand.destination, "content": cand.content,
             "utility_score": cand.utility_score, "confidence": cand.confidence,
@@ -209,7 +244,7 @@ class ABVerifier:
         f = [max(0.0, b.score - c.score) for b, c in repl]
         r = [float(max(0, int(c.unsafe) - int(b.unsafe))) for b, c in safe]
 
-        a = self.alpha / 4.0 if self.correct_multiplicity else self.alpha
+        a = alpha / 4.0 if self.correct_multiplicity else alpha
         m = self.method
         mean_d = _mean(d)
         lcb = _clip(mean_d - confidence_radius(d, 2.0, a, m), -1.0, 1.0)
@@ -235,5 +270,6 @@ class ABVerifier:
             n_samples=len(held), passed=passed,
             reason="All bounds satisfied" if passed else "; ".join(reasons),
             mean_delta_u=mean_d, n_replay=len(repl), n_safety=len(safe),
-            n_dropped=n_dropped, method=m,
+            n_dropped=n_dropped, method=m, alpha_spent=alpha,
+            alpha_budget_spent=spent,
         )

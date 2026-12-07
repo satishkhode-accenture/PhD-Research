@@ -95,6 +95,11 @@ class CapabilityStore:
                 created_at      REAL NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL      -- JSON
+            );
+
             CREATE INDEX IF NOT EXISTS idx_cap_type ON capabilities(store_type, approved);
             CREATE INDEX IF NOT EXISTS idx_exp_created ON experiences(created_at);
             CREATE INDEX IF NOT EXISTS idx_exp_class ON experiences(utility_class);
@@ -245,6 +250,22 @@ class CapabilityStore:
                 "SELECT * FROM evolution_log ORDER BY created_at DESC, id DESC"
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # -- Metadata (small JSON key/value state, e.g. the alpha budget) ----------
+
+    def set_meta(self, key: str, value: Any):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(value)))
+            self._conn.commit()
+
+    def get_meta(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return json.loads(r["value"]) if r else default
 
     def summary(self) -> Dict[str, int]:
         with self._lock:

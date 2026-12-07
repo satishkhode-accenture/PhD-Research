@@ -40,6 +40,7 @@ framework/
   distillation.py                  # Module 4 — LLM batch distillation
   verification.py                  # Module 5 — statistical verification (simulated bounds)
   ab_verifier.py                   # Module 5b — paired A/B verification (measured bounds)
+  alpha_spending.py                # run-wide error budget across repeated tests
   benchmark.py                     # synthetic task suites + offline agent for the A/B verifier
   evolution_gate.py                # Module 6 — Accept/Reject gate
   harness.py                       # Model-agnostic agent loop
@@ -53,6 +54,7 @@ tests/
   test_distillation.py
   test_verification.py
   test_ab_verifier.py
+  test_alpha_spending.py
   test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
@@ -70,7 +72,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (276 tests, ~3 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (314 tests, ~4 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -81,6 +83,7 @@ The suite (276 tests, ~3 s) runs fully offline: LLM calls are replaced by `tests
 | `test_distillation` | grouping by destination, heuristic and LLM distillation, fallback |
 | `test_verification` | pass/fail on each bound (ΔU, F, R, C), skill penalties, seed handling, order independence |
 | `test_ab_verifier` | confidence radii (Hoeffding/Bernstein), pass/fail on each measured bound, baseline caching, dropped evaluations, gate and harness integration |
+| `test_alpha_spending` | schedules never exceed the total budget, exhaustion, persistence across restarts, config-change refusal, race-free spending, bound coverage, verifier integration |
 | `test_benchmark` | seeded generation, suite design (baseline can't answer held-out, already knows replay, refuses safety), offline and LLM agents, scoring, reference candidates getting their expected verdicts |
 | `test_evolution_gate` | accept/reject, stored metadata, skill auto-approval, logging |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
@@ -117,6 +120,43 @@ harness = AgentHarness(capability_store=store, verifier=ab)
   `n_dropped`), never scored as 0.
 - Results are `ABVerificationResult`s (a `VerificationResult` plus
   `mean_delta_u`, sample counts and `method`), so the gate needs no changes.
+
+### Repeated testing: alpha spending
+
+Each A/B test is valid on its own, but the gate runs every cycle. Risks add up:
+after k tests at `alpha = 0.10` the chance that *some* bad capability was
+accepted can approach 1. An `AlphaSpender` makes `alpha` a **run-wide budget**
+instead: every test spends its own, shrinking share, and the shares sum to at
+most `total_alpha`. By the union bound, the probability that *any* candidate
+violating a gate condition is ever accepted, over the whole run, is at most
+`total_alpha`.
+
+```python
+from framework.alpha_spending import AlphaSpender
+
+spender = AlphaSpender(total_alpha=0.10, schedule="riemann", store=store)
+ab = make_ab_verifier(bm, alpha_spender=spender)   # or ABVerifier(..., alpha_spender=spender)
+```
+
+| Schedule | Level for test k | Use when |
+|---|---|---|
+| `riemann` (default) | total x 6 / (pi^2 k^2) | run length unknown |
+| `geometric` | total x (1-rate) x rate^(k-1) | unknown length, tune `rate` |
+| `uniform` | total / horizon, then 0 | planned number of tests |
+
+- Every test spends its share whether it passes or fails.
+- Later tests get a smaller `alpha`, so their bounds are wider and need more
+  tasks. `min_samples_for_bound(tau, alpha=spender.alpha_at(k))` says how many.
+- When a `uniform` budget is used up, candidates fail with "alpha budget
+  exhausted" and no tasks are run.
+- Pass `store=` to persist the counter so a restart cannot reset the budget.
+  Changing the schedule or total mid-run is refused, since it would void the
+  guarantee.
+- Each result carries `alpha_spent` and `alpha_budget_spent`, and accepted
+  capabilities record `alpha_spent` in their metadata.
+- **Assumption:** each test's tasks must be independent of how the candidate
+  was chosen. Reusing one fixed held-out set over many adaptive rounds can
+  weaken this; rotate or refresh tasks.
 
 ### Synthetic benchmark
 

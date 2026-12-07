@@ -48,6 +48,8 @@ class VerifiedEvolutionGate:
                         "ucb_f": vr.ucb_f,
                         "ucb_r": vr.ucb_r,
                         "ucb_c": vr.ucb_c,
+                        **({"alpha_spent": vr.alpha_spent}
+                           if hasattr(vr, "alpha_spent") else {}),
                         **cand.metadata
                     },
                     approved=(cand.destination == "skill")
