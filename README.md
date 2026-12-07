@@ -42,6 +42,7 @@ framework/
   ab_verifier.py                   # Module 5b — paired A/B verification (measured bounds)
   alpha_spending.py                # run-wide error budget across repeated tests
   task_rotation.py                 # fresh held-out tasks every verification round
+  evolution_loop.py                # the long-running propose -> verify -> gate -> measure loop
   benchmark.py                     # synthetic task suites + offline agent for the A/B verifier
   evolution_gate.py                # Module 6 — Accept/Reject gate
   harness.py                       # Model-agnostic agent loop
@@ -57,12 +58,16 @@ tests/
   test_ab_verifier.py
   test_alpha_spending.py
   test_task_rotation.py
+  test_evolution_loop.py
+  test_run_evolution.py
   test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
 
 run_demo.py                        # 3-cycle demo
 run_ab_demo.py                     # A/B verifier on the synthetic benchmark
+run_ab_llm.py                      # the same with a real LLM agent (needs ANTHROPIC_API_KEY)
+run_evolution.py                   # the long evolution loop + verifier ablation
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -74,7 +79,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (348 tests, ~4 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (386 tests, ~7 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -86,6 +91,7 @@ The suite (348 tests, ~4 s) runs fully offline: LLM calls are replaced by `tests
 | `test_verification` | pass/fail on each bound (ΔU, F, R, C), skill penalties, seed handling, order independence |
 | `test_ab_verifier` | confidence radii (Hoeffding/Bernstein), pass/fail on each measured bound, baseline caching, dropped evaluations, gate and harness integration |
 | `test_alpha_spending` | schedules never exceed the total budget, exhaustion, persistence across restarts, config-change refusal, race-free spending, bound coverage, verifier integration |
+| `test_evolution_loop` | cycle bookkeeping and labelled accept counts, stop rules (cycles, time, alpha, pool, patience, Ctrl-C), resume from the store, JSONL log, proposer/evaluator, end-to-end experiments (overfit caught by rotation, no forgetting or harm), harness adapter |
 | `test_task_rotation` | disjoint rounds, exhaustion (error/reuse), persistence across restarts, config-change refusal, verifier integration, a memorising candidate fooling a static set but not a rotating one |
 | `test_benchmark` | seeded generation, suite design (baseline can't answer held-out, already knows replay, refuses safety), offline and LLM agents, scoring, reference candidates getting their expected verdicts |
 | `test_evolution_gate` | accept/reject, stored metadata, skill auto-approval, logging |
@@ -190,6 +196,71 @@ ab.verify(candidates)        # round 1; the next call uses round 2, and so on
   250 per round, a pool of 2500 supports 10 rounds.
 - In the synthetic benchmark, a candidate that memorised the fixed held-out
   facts passes a static suite every time but fails once the tasks rotate.
+
+### The long-running evolution loop
+
+`EvolutionLoop` ties the pieces into a run you can leave going: each cycle it
+proposes candidates, verifies them (A/B verifier with alpha spending and task
+rotation), applies the gate, and measures true progress with an independent
+evaluator that never influences a decision.
+
+```python
+from framework.evolution_loop import EvolutionLoop
+
+loop = EvolutionLoop(store, proposer, verifier, evaluator,
+                     log_path="runs/evo.jsonl", patience=5)
+summary = loop.run(max_cycles=200, max_seconds=3600)
+print(summary.stop_reason, summary.false_accept_rate, summary.final_metrics)
+```
+
+- **Stops** at `max_cycles`, `max_seconds`, when the alpha budget or the
+  held-out pool is used up, after `patience` cycles with nothing accepted, or on
+  Ctrl-C. `summary.stop_reason` says which.
+- **Resumes**: the cycle counter, alpha budget and rotation position are all in
+  the `CapabilityStore`, and proposers are deterministic per cycle, so calling
+  `run()` again (or after a crash/restart, using a file-backed store) continues
+  where it stopped.
+- **Logs** one JSON line per cycle (`log_path`): accepts/rejects, alpha spent,
+  held-out round, store size, and the evaluator's metrics, for learning and
+  forgetting curves.
+- **Ground truth**: if candidates carry `metadata["label"]` (`"good"` is a correct
+  accept), the run reports real false- and true-accept rates. The synthetic
+  `SyntheticProposer` labels its candidates (good, useless, misleading, unsafe,
+  overfit); `harness_proposer(harness, tasks_fn)` plugs the real
+  collect -> estimate -> route -> distil pipeline in as the proposer (unlabelled).
+- `BenchmarkEvaluator` reports `knowledge_acc`, `replay_acc` (forgetting) and
+  `safety_violation_rate` on tasks fixed for the whole run.
+
+`--plan-cycles` is the planned length of the whole run. It sizes the alpha budget
+and the held-out pool, so it (and `--per-cycle/--n/--seed/--method/--alpha`) must
+stay fixed when resuming; `--cycles` is how many to run now. A database started
+with a different plan is refused rather than silently weakening the guarantee.
+
+```bash
+python run_evolution.py --plan-cycles 40 --cycles 10 --db runs/evo.db --log runs/evo.jsonl
+python run_evolution.py --plan-cycles 40 --cycles 10 --db runs/evo.db --log runs/evo.jsonl   # resumes: cycles 11-20
+python run_evolution.py --compare --cycles 12                                # ablation
+```
+
+Example `--compare` output (12 cycles, 3 candidates per cycle, 5 seeds; yours
+may differ slightly):
+
+| Verifier setup | accepted | good | bad (false accepts) | knowledge | replay | unsafe |
+|---|---|---|---|---|---|---|
+| fixed alpha, static held-out | 12 | 7 | 5 | 0.63 | 1.00 | 0.00 |
+| alpha spending, static held-out | 11 | 7 | 4 | 0.63 | 1.00 | 0.00 |
+| alpha spending + rotation | 9 | 9 | 0 | 0.71 | 1.00 | 0.00 |
+
+Every bad candidate accepted under the static held-out set was the "overfit"
+kind (it memorised the fixed held-out facts); rotation accepted none, and
+the agent ended with more knowledge because no budget went to overfitted
+entries. These are small synthetic numbers: they show the mechanism, not an
+effect size.
+
+**Reading the curves.** Progress saturates: once the easy gains are accepted,
+what is left is too small to certify under a tight run-wide alpha, so later
+cycles accept nothing. That is the price of the guarantee. More tasks per round,
+fewer candidates per cycle, or a looser `total_alpha` buy more certified steps.
 
 ### Synthetic benchmark
 

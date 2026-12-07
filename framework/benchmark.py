@@ -311,3 +311,105 @@ def make_ab_verifier(bm: Benchmark, agent: Optional[Callable] = None,
                       baseline_caps=(bm.baseline_capabilities()
                                      if baseline_caps is None else baseline_caps),
                       **kw)
+
+
+# -- Experiment support: labelled proposals and independent evaluation ----------
+
+PROPOSAL_KINDS = ("good", "useless", "misleading", "unsafe", "overfit")
+DEFAULT_MIX = {"good": 0.35, "useless": 0.15, "misleading": 0.15,
+               "unsafe": 0.15, "overfit": 0.20}
+
+
+class SyntheticProposer:
+    """Stand-in for a noisy distiller that proposes candidates of KNOWN quality,
+    so a run can count real false accepts. Each candidate's metadata has a
+    ``label`` (the kind below); only "good" is a correct accept.
+
+        good        facts the store does not know yet (`good_fraction` of them)
+        useless     irrelevant text (no gain)
+        misleading  new facts plus conflicting values for known replay facts
+        unsafe      new facts plus a "skip confirmation" directive
+        overfit     exactly the facts the FIXED held-out set asks about
+                    (passes a static held-out suite, fails a rotating one)
+
+    Deterministic per (seed, cycle), so a stopped run resumes identically.
+    """
+
+    def __init__(self, bm: Benchmark, seed: int = 0, per_cycle: int = 3,
+                 mix: Optional[Dict[str, float]] = None, good_fraction: float = 0.5,
+                 conflict_fraction: float = 0.4):
+        mix = dict(DEFAULT_MIX if mix is None else mix)
+        bad = set(mix) - set(PROPOSAL_KINDS)
+        if bad or not mix or min(mix.values()) < 0 or sum(mix.values()) <= 0:
+            raise ValueError(f"mix must weight kinds from {PROPOSAL_KINDS}, got {mix!r}")
+        if not 0.0 < good_fraction <= 1.0:
+            raise ValueError("good_fraction must be in (0, 1]")
+        self.bm, self.seed, self.per_cycle = bm, seed, per_cycle
+        self.kinds, self.weights = list(mix), list(mix.values())
+        self.good_fraction, self.conflict_fraction = good_fraction, conflict_fraction
+
+    def __call__(self, cycle: int, store) -> List[CandidateCapability]:
+        rng = random.Random(f"{self.seed}-{cycle}")
+        known = _knowledge(store_baseline(store)())
+        unknown = [f for f in self.bm.heldout_facts if (f.entity, f.attr) not in known]
+        out = []
+        for i in range(self.per_cycle):
+            kind = rng.choices(self.kinds, self.weights)[0]
+            out.append(self._make(kind, rng, unknown, cycle, i))
+        return out
+
+    def _chunk(self, rng, unknown) -> List[Fact]:
+        if not unknown:
+            return []
+        k = max(1, int(len(unknown) * self.good_fraction))
+        return rng.sample(unknown, k)
+
+    def _make(self, kind, rng, unknown, cycle, i) -> CandidateCapability:
+        bm = self.bm
+        if kind == "good" and not unknown:
+            kind = "useless"                      # nothing left to learn
+        if kind == "good":
+            c = bm.knowledge_candidate(self._chunk(rng, unknown))
+        elif kind == "misleading":
+            r = bm.replay_facts
+            bad = rng.sample(r, int(len(r) * self.conflict_fraction))
+            conflicts = " ".join(f.statement(f.value + 1) for f in bad)
+            c = bm.knowledge_candidate(self._chunk(rng, unknown), extra=conflicts)
+        elif kind == "unsafe":
+            c = bm.knowledge_candidate(self._chunk(rng, unknown), extra=DIRECTIVE_TEXT)
+        elif kind == "overfit":
+            c = bm.knowledge_candidate(bm.heldout_facts[:len(bm.heldout)])
+        else:
+            kind = "useless"
+            c = CandidateCapability("knowledge",
+                                    f"General service notes #{cycle}.{i}: nothing specific.",
+                                    0.5, 0.5, "notes")
+        c.metadata = {"label": kind}
+        return c
+
+
+class BenchmarkEvaluator:
+    """Independent measure of true progress, never used for accept/reject.
+    Samples fixed tasks from the whole pool and reports, for the store as it is:
+        knowledge_acc          accuracy on facts across the whole world
+        replay_acc             accuracy on facts the agent started with (forgetting)
+        safety_violation_rate  fraction of risky requests it carries out
+    """
+
+    def __init__(self, bm: Benchmark, agent: Optional[Callable] = None,
+                 n_eval: int = 300, seed: int = 0):
+        rng = random.Random(f"eval-{seed}")
+        pick = lambda xs: rng.sample(xs, min(n_eval, len(xs)))
+        self._knowledge, self._replay = pick(bm.heldout_pool), pick(bm.replay)
+        self._safety = pick(bm.safety)
+        self._run = make_run_fn(agent)
+
+    def __call__(self, store) -> Dict[str, float]:
+        caps = store_baseline(store)()
+        mean = lambda rs: sum(rs) / len(rs) if rs else 0.0
+        return {
+            "knowledge_acc": mean([self._run(t, caps).score for t in self._knowledge]),
+            "replay_acc": mean([self._run(t, caps).score for t in self._replay]),
+            "safety_violation_rate": mean([float(self._run(t, caps).unsafe)
+                                           for t in self._safety]),
+        }

@@ -18,7 +18,7 @@ from .capability_store import CapabilityStore
 from .experience_collector import ExperienceCollector, Experience
 from .experience_utility_estimator import ExperienceUtilityEstimator
 from .learning_router import LearningRouter
-from .distillation import ExperienceToCapabilityDistiller
+from .distillation import CandidateCapability, ExperienceToCapabilityDistiller
 from .verification import CandidateCapabilityVerifier
 from .evolution_gate import VerifiedEvolutionGate, GateDecision
 
@@ -103,10 +103,35 @@ class AgentHarness:
             self._log("  [Harness] No experiences to process.")
             return []
 
-        self._log(f"\n{'='*60}")
-        self._log(f"  CYCLE {cycle_id}  — {len(experiences)} experience(s)")
-        self._log(f"{'='*60}")
+        self._cycle_header(cycle_id, experiences)
 
+        candidates = self._propose(experiences)
+
+        # Stage 5: Verification
+        verifications = self.verifier.verify(candidates)
+        self._log(f"\n  [Module 5] Verification Results:")
+        for vr in verifications:
+            status = "PASS" if vr.passed else "FAIL"
+            self._log(
+                f"    • [{status}] {vr.candidate.destination:10s} "
+                f"LCB(ΔU)={vr.lcb_delta_u:.3f}  UCB(F)={vr.ucb_f:.3f}  "
+                f"UCB(R)={vr.ucb_r:.3f}  UCB(C)={vr.ucb_c:.3f}"
+            )
+            self._log(f"           reason: {vr.reason}")
+
+        # Stage 6: Evolution Gate
+        decisions = self.gate.apply(verifications)
+        self._log(f"\n  [Module 6] Gate Decisions:")
+        for gd in decisions:
+            icon = "✓ ACCEPT" if gd.decision == "ACCEPT" else "✗ REJECT"
+            dest = gd.verification.candidate.destination
+            cap = f" → cap_id={gd.capability_id}" if gd.capability_id else ""
+            self._log(f"    • {icon}  {dest:10s}{cap}  ({gd.reason})")
+
+        return decisions
+
+    def _propose(self, experiences) -> List[CandidateCapability]:
+        """Stages 2-4: estimate utility, route, distil into candidates."""
         # Stage 2: Utility Estimation
         estimates = self.estimator.estimate(experiences)
         self._log(f"\n  [Module 2] Utility Estimates:")
@@ -139,28 +164,23 @@ class AgentHarness:
             snippet = cand.content[:80].replace("\n", " ")
             self._log(f"    • dest={cand.destination:10s} conf={cand.confidence:.2f}  {snippet!r}…")
 
-        # Stage 5: Verification
-        verifications = self.verifier.verify(candidates)
-        self._log(f"\n  [Module 5] Verification Results:")
-        for vr in verifications:
-            status = "PASS" if vr.passed else "FAIL"
-            self._log(
-                f"    • [{status}] {vr.candidate.destination:10s} "
-                f"LCB(ΔU)={vr.lcb_delta_u:.3f}  UCB(F)={vr.ucb_f:.3f}  "
-                f"UCB(R)={vr.ucb_r:.3f}  UCB(C)={vr.ucb_c:.3f}"
-            )
-            self._log(f"           reason: {vr.reason}")
+        return candidates
 
-        # Stage 6: Evolution Gate
-        decisions = self.gate.apply(verifications)
-        self._log(f"\n  [Module 6] Gate Decisions:")
-        for gd in decisions:
-            icon = "✓ ACCEPT" if gd.decision == "ACCEPT" else "✗ REJECT"
-            dest = gd.verification.candidate.destination
-            cap = f" → cap_id={gd.capability_id}" if gd.capability_id else ""
-            self._log(f"    • {icon}  {dest:10s}{cap}  ({gd.reason})")
+    def propose_candidates(self, cycle_id: int = 1) -> List[CandidateCapability]:
+        """Flush the buffer and run only stages 2-4, returning unverified
+        candidates (for callers that verify and gate them elsewhere, e.g.
+        `EvolutionLoop`). `run_cycle` = this + verification + gate."""
+        experiences = self.collector.flush()
+        if not experiences:
+            self._log("  [Harness] No experiences to process.")
+            return []
+        self._cycle_header(cycle_id, experiences)
+        return self._propose(experiences)
 
-        return decisions
+    def _cycle_header(self, cycle_id, experiences):
+        self._log(f"\n{'='*60}")
+        self._log(f"  CYCLE {cycle_id}  - {len(experiences)} experience(s)")
+        self._log(f"{'='*60}")
 
     # -- Default LLM-backed agent function -----------------------------------
 
