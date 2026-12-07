@@ -8,6 +8,7 @@ Pipeline per cycle:
   Collect → Estimate Utility → Route → Distill → Verify → Gate
 """
 import logging
+import math
 import re
 import sys
 import time
@@ -38,6 +39,12 @@ class AgentHarness:
     Wraps an LLM client and drives the full 6-stage pipeline.
 
     agent_fn: (task, capabilities) -> (action, outcome, reward)
+
+    The built-in LLM agent has no ground truth, so its reward comes from:
+      reward_fn: (task, action, outcome) -> float in [0, 1]  (e.g. a verifier,
+                 test result, or LLM judge). If it raises or returns an
+                 invalid value, `default_reward` is used and a warning logged.
+      default_reward: reward used when no reward_fn is given (default 0.75).
     """
 
     def __init__(
@@ -48,7 +55,13 @@ class AgentHarness:
         distill_model: str = "claude-haiku-5-5",
         agent_fn: Callable = None,
         verbose: bool = True,
+        reward_fn: Callable = None,
+        default_reward: float = 0.75,
     ):
+        if not self._valid_reward(default_reward):
+            raise ValueError(f"default_reward must be in [0, 1], got {default_reward!r}")
+        self._reward_fn = reward_fn
+        self._default_reward = float(default_reward)
         self._client = llm_client
         self._store = capability_store or CapabilityStore()
         self._verbose = verbose
@@ -66,6 +79,7 @@ class AgentHarness:
         # Counters for degraded LLM behaviour (so it is visible, not silent)
         self.fallback_count = 0         # mock agent used in place of the LLM
         self.malformed_reply_count = 0  # ...of which: reply lacked ACTION:/OUTCOME:
+        self.reward_fallback_count = 0  # reward_fn failed -> default_reward used
 
     # -- Agent step ----------------------------------------------------------
 
@@ -182,13 +196,32 @@ class AgentHarness:
                 logger.warning("LLM agent reply missing %s; using mock agent", missing)
                 return self._mock_agent(task, capabilities)
             action_part, outcome_part = m_action.group(1), m_outcome.group(1)
-            reward = 0.75
+            reward = self._compute_reward(task, action_part, outcome_part)
             return action_part, outcome_part, reward
         except Exception as e:
             self.fallback_count += 1
             logger.warning("LLM agent call failed (%s: %s); using mock agent",
                            type(e).__name__, e)
             return self._mock_agent(task, capabilities)
+
+    @staticmethod
+    def _valid_reward(r) -> bool:
+        return (isinstance(r, (int, float)) and not isinstance(r, bool)
+                and math.isfinite(r) and 0.0 <= r <= 1.0)
+
+    def _compute_reward(self, task: str, action: str, outcome: str) -> float:
+        if self._reward_fn is None:
+            return self._default_reward
+        try:
+            r = self._reward_fn(task, action, outcome)
+            if not self._valid_reward(r):
+                raise ValueError(f"reward must be a number in [0, 1], got {r!r}")
+            return float(r)
+        except Exception as e:
+            self.reward_fallback_count += 1
+            logger.warning("reward_fn failed (%s: %s); using default_reward=%.2f",
+                           type(e).__name__, e, self._default_reward)
+            return self._default_reward
 
     def _mock_agent(self, task: str, capabilities: list):
         """Deterministic mock agent for offline/testing use."""

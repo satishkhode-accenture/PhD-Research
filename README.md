@@ -65,7 +65,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (184 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (200 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -99,6 +99,7 @@ The suite (184 tests, ~1 s) runs fully offline: LLM calls are replaced by `tests
 
 - **Swap the LLM**: pass any `anthropic.Anthropic`-compatible client to `AgentHarness`.
 - **Custom agent**: pass `agent_fn=(task, caps) -> (action, outcome, reward)`.
+- **Reward for the built-in LLM agent**: pass `reward_fn=(task, action, outcome) -> float in [0, 1]` (verifier, test result, LLM judge). Without one, every LLM reply gets `default_reward` (0.75, configurable). An invalid or failing `reward_fn` falls back to `default_reward`, logs a warning and bumps `reward_fallback_count`.
 - **Persistent store**: pass `CapabilityStore(db_path="research.db")`.
 - **Tune thresholds**: adjust δ, τ_F, τ_R, τ_C in `CandidateCapabilityVerifier.__init__`.
 - **Reproducibility**: `CandidateCapabilityVerifier(seed=...)` controls the simulated samples.

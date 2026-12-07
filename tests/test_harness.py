@@ -162,3 +162,62 @@ def test_well_formed_reply_and_offline_mock_are_not_degraded(store, caplog):
     assert caplog.records == []
     assert (a.fallback_count, a.malformed_reply_count) == (0, 0)
     assert (b.fallback_count, b.malformed_reply_count) == (0, 0)
+
+
+# -- Reward handling ---------------------------------------------------------
+
+OK_REPLY = "ACTION: do it\nOUTCOME: it worked"
+
+
+def test_default_reward_is_configurable(store):
+    assert make(store, llm_client=FakeClient(OK_REPLY)).step("t").reward == 0.75
+    e = make(store, llm_client=FakeClient(OK_REPLY), default_reward=0.4).step("t")
+    assert e.reward == 0.4
+
+
+@pytest.mark.parametrize("bad", [-0.1, 1.5, float("nan"), float("inf"), "x", None, True])
+def test_invalid_default_reward_rejected(store, bad):
+    with pytest.raises(ValueError):
+        make(store, default_reward=bad)
+
+
+def test_reward_fn_scores_each_reply(store):
+    seen = []
+
+    def fn(task, action, outcome):
+        seen.append((task, action, outcome))
+        return 0.9 if "worked" in outcome else 0.1
+
+    h = make(store, llm_client=FakeClient(OK_REPLY), reward_fn=fn)
+    assert h.step("t").reward == 0.9
+    assert seen == [("t", "do it", "it worked")]
+    assert h.reward_fallback_count == 0
+
+
+@pytest.mark.parametrize("fn", [
+    lambda t, a, o: 1.7,
+    lambda t, a, o: float("nan"),
+    lambda t, a, o: "high",
+    lambda t, a, o: None,
+    lambda t, a, o: (_ for _ in ()).throw(RuntimeError("judge down")),
+])
+def test_bad_reward_fn_falls_back_to_default_and_is_logged(store, caplog, fn):
+    h = make(store, llm_client=FakeClient(OK_REPLY), reward_fn=fn, default_reward=0.6)
+    with caplog.at_level("WARNING", logger="framework.harness"):
+        e = h.step("t")
+    assert e.reward == 0.6 and h.reward_fallback_count == 1
+    assert "reward_fn failed" in caplog.text
+
+
+def test_reward_fn_not_used_for_mock_agent(store):
+    called = []
+    h = make(store, reward_fn=lambda *a: called.append(a) or 0.0)
+    h.step("t")
+    assert called == []
+
+
+def test_reward_fn_not_called_when_reply_malformed(store):
+    called = []
+    h = make(store, llm_client=FakeClient("junk"), reward_fn=lambda *a: called.append(a) or 0.0)
+    h.step("t")
+    assert called == []
