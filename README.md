@@ -89,7 +89,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (484 tests, ~45 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (485 tests, ~25 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
