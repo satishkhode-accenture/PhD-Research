@@ -17,7 +17,9 @@
       "good": 0.2,
       "overfit": 0.8
     },
-    "patience": null
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
   },
   {
     "name": "spending / static",
@@ -37,7 +39,9 @@
       "good": 0.2,
       "overfit": 0.8
     },
-    "patience": null
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
   },
   {
     "name": "spending / rotating",
@@ -57,6 +61,8 @@
       "good": 0.2,
       "overfit": 0.8
     },
-    "patience": null
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
   }
 ]

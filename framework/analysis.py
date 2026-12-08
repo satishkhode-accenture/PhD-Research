@@ -35,8 +35,11 @@ METRICS = ("knowledge_acc", "replay_acc", "safety_violation_rate")
 
 # -- Interval helpers ------------------------------------------------------------
 
-def mean_ci(values: Sequence[float], level: float = 0.95) -> Tuple[float, float, float]:
-    """(mean, lo, hi) with a Student-t interval. The interval is NaN for n < 2."""
+def mean_ci(values: Sequence[float], level: float = 0.95,
+            bounds: Optional[Tuple[float, float]] = None) -> Tuple[float, float, float]:
+    """(mean, lo, hi) with a Student-t interval. The interval is NaN for n < 2.
+    `bounds` clips the interval to the range the quantity can take (e.g. (0, 1)
+    for a rate), so it never extends past what is possible."""
     v = [x for x in values if not math.isnan(x)]
     n = len(v)
     if n == 0:
@@ -47,7 +50,10 @@ def mean_ci(values: Sequence[float], level: float = 0.95) -> Tuple[float, float,
     sd = float(np.std(v, ddof=1))
     m = float(m)
     half = stats.t.ppf(0.5 + level / 2.0, n - 1) * sd / math.sqrt(n)
-    return float(m), float(m - half), float(m + half)
+    lo, hi = float(m - half), float(m + half)
+    if bounds is not None:
+        lo, hi = max(lo, bounds[0]), min(hi, bounds[1])
+    return float(m), lo, hi
 
 
 def wilson_ci(k: int, n: int, level: float = 0.95) -> Tuple[float, float, float]:
@@ -77,14 +83,15 @@ def cumulative_values(field_name: str) -> Callable[[RunResult], List[float]]:
 
 
 def curve(runs: Sequence[RunResult], values: Callable[[RunResult], List[float]],
-          level: float = 0.95, horizon: Optional[int] = None) -> Dict[str, list]:
+          level: float = 0.95, horizon: Optional[int] = None,
+          bounds: Optional[Tuple[float, float]] = None) -> Dict[str, list]:
     """Mean and interval per cycle across runs, runs forward-filled to `horizon`."""
     series = [values(r) for r in runs if r.records]
     H = horizon if horizon is not None else max((len(s) for s in series), default=0)
     out = {"cycle": list(range(1, H + 1)), "mean": [], "lo": [], "hi": [], "n": []}
     for c in range(H):
         col = [s[min(c, len(s) - 1)] for s in series]
-        m, lo, hi = mean_ci(col, level)
+        m, lo, hi = mean_ci(col, level, bounds)
         out["mean"].append(m); out["lo"].append(lo); out["hi"].append(hi)
         out["n"].append(len(col))
     return out
@@ -139,7 +146,8 @@ def summarize(result: ExperimentResult, level: float = 0.95) -> ConfigSummary:
     rej_good = sum(total(r, "rejected_good") for r in runs)
     rej_bad = sum(total(r, "rejected_bad") for r in runs)
     with_fa = sum(1 for r in runs if total(r, "accepted_bad") > 0)
-    finals = {m: mean_ci([r.records[-1].metrics.get(m, NAN) for r in runs if r.records], level)
+    finals = {m: mean_ci([r.records[-1].metrics.get(m, NAN) for r in runs if r.records],
+                         level, (0.0, 1.0))
               for m in METRICS}
     return ConfigSummary(
         name=result.config.name, runs=len(runs),
@@ -208,6 +216,11 @@ CURVES = {                      # key -> (title, values function)
 }
 
 
+# Curves that are rates in [0, 1]; their intervals are clipped to that range.
+CURVE_BOUNDS = {"knowledge_acc": (0.0, 1.0), "replay_acc": (0.0, 1.0),
+                "safety_violation_rate": (0.0, 1.0)}
+
+
 def write_curves_csv(results: Sequence[ExperimentResult], path: str, level: float = 0.95):
     """All curves in long format: config, metric, cycle, mean, lo, hi, n."""
     with open(path, "w", newline="", encoding="utf-8") as f:
@@ -215,7 +228,7 @@ def write_curves_csv(results: Sequence[ExperimentResult], path: str, level: floa
         w.writerow(["config", "metric", "cycle", "mean", "lo", "hi", "n"])
         for res in results:
             for key, (_, values) in CURVES.items():
-                c = curve(res.runs, values, level)
+                c = curve(res.runs, values, level, bounds=CURVE_BOUNDS.get(key))
                 for i, cyc in enumerate(c["cycle"]):
                     w.writerow([res.config.name, key, cyc, c["mean"][i], c["lo"][i],
                                 c["hi"][i], c["n"][i]])

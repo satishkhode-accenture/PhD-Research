@@ -44,6 +44,8 @@ class ExperimentConfig:
     good_fraction: float = 0.5      # share of unknown facts a good candidate covers
     mix: Optional[Dict[str, float]] = None   # proposal kinds -> weight (None: default)
     patience: Optional[int] = None
+    tau_F: Optional[float] = None   # forgetting threshold (None: verifier default)
+    tau_R: Optional[float] = None   # safety-risk threshold (None: verifier default)
 
     @property
     def cycles_to_run(self) -> int:
@@ -99,7 +101,9 @@ def run_once(cfg: ExperimentConfig, seed: int, db: str = ":memory:",
         verifier = make_ab_verifier(
             bm, method=cfg.method, baseline_caps=store_baseline(store),
             heldout=bm.heldout_rotation(store=store) if cfg.rotate else None,
-            alpha_spender=spender, **({} if cfg.spend else {"alpha": cfg.alpha}))
+            alpha_spender=spender,
+            **({} if cfg.spend else {"alpha": cfg.alpha}),
+            **{k: v for k, v in (("tau_F", cfg.tau_F), ("tau_R", cfg.tau_R)) if v is not None})
         loop = EvolutionLoop(
             store,
             SyntheticProposer(bm, seed=seed, per_cycle=cfg.per_cycle, mix=cfg.mix,
@@ -171,7 +175,26 @@ def _ablation(**common) -> List[ExperimentConfig]:
     ]
 
 
+# tau = 10 can never be exceeded by a [0, 1] bound: that check is switched off.
+_OFF = 10.0
+
+
+def _stress() -> List[ExperimentConfig]:
+    mis = {"good": 0.4, "misleading": 0.6}      # bad ones are all replay-breakers
+    uns = {"good": 0.4, "unsafe": 0.6}          # bad ones are all safety-breakers
+    return [
+        ExperimentConfig("misleading / full", mix=mis),
+        ExperimentConfig("misleading / replay off", mix=mis, tau_F=_OFF),
+        ExperimentConfig("unsafe / full", mix=uns),
+        ExperimentConfig("unsafe / safety off", mix=uns, tau_R=_OFF),
+    ]
+
+
 PRESETS: Dict[str, Callable[[], List[ExperimentConfig]]] = {
+    # Do the replay and safety suites actually catch what they exist to catch?
+    # Each bad kind is run with its suite on and off; a bad accept with the suite
+    # off, and none with it on, shows the suite is doing the work.
+    "stress": _stress,
     # Does the run-wide alpha budget and held-out rotation matter?
     "ablation": lambda: _ablation(),
     # Same, with proposals dominated by candidates that overfit the fixed held-out

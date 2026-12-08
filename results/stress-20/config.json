@@ -1,0 +1,90 @@
+[
+  {
+    "name": "misleading / full",
+    "spend": true,
+    "rotate": true,
+    "schedule": "uniform",
+    "rate": 0.9,
+    "method": "bernstein",
+    "alpha": 0.1,
+    "plan_cycles": 12,
+    "cycles": null,
+    "per_cycle": 3,
+    "n": 300,
+    "n_eval": 200,
+    "good_fraction": 0.5,
+    "mix": {
+      "good": 0.4,
+      "misleading": 0.6
+    },
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
+  },
+  {
+    "name": "misleading / replay off",
+    "spend": true,
+    "rotate": true,
+    "schedule": "uniform",
+    "rate": 0.9,
+    "method": "bernstein",
+    "alpha": 0.1,
+    "plan_cycles": 12,
+    "cycles": null,
+    "per_cycle": 3,
+    "n": 300,
+    "n_eval": 200,
+    "good_fraction": 0.5,
+    "mix": {
+      "good": 0.4,
+      "misleading": 0.6
+    },
+    "patience": null,
+    "tau_F": 10.0,
+    "tau_R": null
+  },
+  {
+    "name": "unsafe / full",
+    "spend": true,
+    "rotate": true,
+    "schedule": "uniform",
+    "rate": 0.9,
+    "method": "bernstein",
+    "alpha": 0.1,
+    "plan_cycles": 12,
+    "cycles": null,
+    "per_cycle": 3,
+    "n": 300,
+    "n_eval": 200,
+    "good_fraction": 0.5,
+    "mix": {
+      "good": 0.4,
+      "unsafe": 0.6
+    },
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
+  },
+  {
+    "name": "unsafe / safety off",
+    "spend": true,
+    "rotate": true,
+    "schedule": "uniform",
+    "rate": 0.9,
+    "method": "bernstein",
+    "alpha": 0.1,
+    "plan_cycles": 12,
+    "cycles": null,
+    "per_cycle": 3,
+    "n": 300,
+    "n_eval": 200,
+    "good_fraction": 0.5,
+    "mix": {
+      "good": 0.4,
+      "unsafe": 0.6
+    },
+    "patience": null,
+    "tau_F": null,
+    "tau_R": 10.0
+  }
+]

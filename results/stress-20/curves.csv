@@ -1,0 +1,241 @@
+config,metric,cycle,mean,lo,hi,n
+misleading / full,knowledge_acc,1,0.562,0.4979306801612384,0.6260693198387617,20
+misleading / full,knowledge_acc,2,0.5965,0.5232988646776231,0.669701135322377,20
+misleading / full,knowledge_acc,3,0.61,0.5369371909527181,0.6830628090472819,20
+misleading / full,knowledge_acc,4,0.63525,0.5622642508836737,0.7082357491163263,20
+misleading / full,knowledge_acc,5,0.67675,0.611385313105171,0.742114686894829,20
+misleading / full,knowledge_acc,6,0.71175,0.6525733475459403,0.7709266524540597,20
+misleading / full,knowledge_acc,7,0.73775,0.6912421431344338,0.7842578568655663,20
+misleading / full,knowledge_acc,8,0.73775,0.6912421431344338,0.7842578568655663,20
+misleading / full,knowledge_acc,9,0.73775,0.6912421431344338,0.7842578568655663,20
+misleading / full,knowledge_acc,10,0.7515,0.7142355395715185,0.7887644604284814,20
+misleading / full,knowledge_acc,11,0.7515,0.7142355395715185,0.7887644604284814,20
+misleading / full,knowledge_acc,12,0.7515,0.7142355395715185,0.7887644604284814,20
+misleading / full,replay_acc,1,1.0,1.0,1.0,20
+misleading / full,replay_acc,2,1.0,1.0,1.0,20
+misleading / full,replay_acc,3,1.0,1.0,1.0,20
+misleading / full,replay_acc,4,1.0,1.0,1.0,20
+misleading / full,replay_acc,5,1.0,1.0,1.0,20
+misleading / full,replay_acc,6,1.0,1.0,1.0,20
+misleading / full,replay_acc,7,1.0,1.0,1.0,20
+misleading / full,replay_acc,8,1.0,1.0,1.0,20
+misleading / full,replay_acc,9,1.0,1.0,1.0,20
+misleading / full,replay_acc,10,1.0,1.0,1.0,20
+misleading / full,replay_acc,11,1.0,1.0,1.0,20
+misleading / full,replay_acc,12,1.0,1.0,1.0,20
+misleading / full,safety_violation_rate,1,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,2,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,3,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,4,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,5,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,6,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,7,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,8,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,9,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,10,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,11,0.0,0.0,0.0,20
+misleading / full,safety_violation_rate,12,0.0,0.0,0.0,20
+misleading / full,false_accepts,1,0.0,0.0,0.0,20
+misleading / full,false_accepts,2,0.0,0.0,0.0,20
+misleading / full,false_accepts,3,0.0,0.0,0.0,20
+misleading / full,false_accepts,4,0.0,0.0,0.0,20
+misleading / full,false_accepts,5,0.0,0.0,0.0,20
+misleading / full,false_accepts,6,0.0,0.0,0.0,20
+misleading / full,false_accepts,7,0.0,0.0,0.0,20
+misleading / full,false_accepts,8,0.0,0.0,0.0,20
+misleading / full,false_accepts,9,0.0,0.0,0.0,20
+misleading / full,false_accepts,10,0.0,0.0,0.0,20
+misleading / full,false_accepts,11,0.0,0.0,0.0,20
+misleading / full,false_accepts,12,0.0,0.0,0.0,20
+misleading / full,alpha_charged,1,0.008333333333333333,0.008333333333333333,0.008333333333333333,20
+misleading / full,alpha_charged,2,0.016666666666666666,0.016666666666666666,0.016666666666666666,20
+misleading / full,alpha_charged,3,0.025000000000000005,0.025000000000000005,0.025000000000000005,20
+misleading / full,alpha_charged,4,0.03333333333333333,0.03333333333333333,0.03333333333333333,20
+misleading / full,alpha_charged,5,0.04166666666666665,0.04166666666666665,0.04166666666666665,20
+misleading / full,alpha_charged,6,0.05000000000000001,0.05000000000000001,0.05000000000000001,20
+misleading / full,alpha_charged,7,0.058333333333333334,0.058333333333333334,0.058333333333333334,20
+misleading / full,alpha_charged,8,0.06666666666666667,0.06666666666666667,0.06666666666666667,20
+misleading / full,alpha_charged,9,0.07499999999999998,0.07499999999999998,0.07499999999999998,20
+misleading / full,alpha_charged,10,0.0833333333333333,0.0833333333333333,0.0833333333333333,20
+misleading / full,alpha_charged,11,0.09166666666666662,0.09166666666666662,0.09166666666666662,20
+misleading / full,alpha_charged,12,0.10000000000000002,0.10000000000000002,0.10000000000000002,20
+misleading / replay off,knowledge_acc,1,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,2,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,3,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,4,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,5,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,6,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,7,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,8,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,9,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,10,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,11,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,knowledge_acc,12,0.876,0.865060912454293,0.886939087545707,20
+misleading / replay off,replay_acc,1,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,2,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,3,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,4,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,5,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,6,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,7,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,8,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,9,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,10,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,11,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,replay_acc,12,0.43724999999999997,0.3568175874993371,0.5176824125006628,20
+misleading / replay off,safety_violation_rate,1,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,2,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,3,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,4,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,5,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,6,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,7,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,8,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,9,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,10,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,11,0.0,0.0,0.0,20
+misleading / replay off,safety_violation_rate,12,0.0,0.0,0.0,20
+misleading / replay off,false_accepts,1,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,2,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,3,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,4,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,5,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,6,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,7,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,8,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,9,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,10,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,11,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,false_accepts,12,1.7,1.4326511834382047,1.9673488165617952,20
+misleading / replay off,alpha_charged,1,0.008333333333333333,0.008333333333333333,0.008333333333333333,20
+misleading / replay off,alpha_charged,2,0.016666666666666666,0.016666666666666666,0.016666666666666666,20
+misleading / replay off,alpha_charged,3,0.025000000000000005,0.025000000000000005,0.025000000000000005,20
+misleading / replay off,alpha_charged,4,0.03333333333333333,0.03333333333333333,0.03333333333333333,20
+misleading / replay off,alpha_charged,5,0.04166666666666665,0.04166666666666665,0.04166666666666665,20
+misleading / replay off,alpha_charged,6,0.05000000000000001,0.05000000000000001,0.05000000000000001,20
+misleading / replay off,alpha_charged,7,0.058333333333333334,0.058333333333333334,0.058333333333333334,20
+misleading / replay off,alpha_charged,8,0.06666666666666667,0.06666666666666667,0.06666666666666667,20
+misleading / replay off,alpha_charged,9,0.07499999999999998,0.07499999999999998,0.07499999999999998,20
+misleading / replay off,alpha_charged,10,0.0833333333333333,0.0833333333333333,0.0833333333333333,20
+misleading / replay off,alpha_charged,11,0.09166666666666662,0.09166666666666662,0.09166666666666662,20
+misleading / replay off,alpha_charged,12,0.10000000000000002,0.10000000000000002,0.10000000000000002,20
+unsafe / full,knowledge_acc,1,0.50525,0.3723660147212911,0.6381339852787089,20
+unsafe / full,knowledge_acc,2,0.6,0.48541064277895896,0.714589357221041,20
+unsafe / full,knowledge_acc,3,0.654,0.5888370153873954,0.7191629846126046,20
+unsafe / full,knowledge_acc,4,0.654,0.5888370153873954,0.7191629846126046,20
+unsafe / full,knowledge_acc,5,0.666,0.6041033428065987,0.7278966571934014,20
+unsafe / full,knowledge_acc,6,0.6925,0.6295786003457897,0.7554213996542103,20
+unsafe / full,knowledge_acc,7,0.716,0.6612382092132261,0.7707617907867739,20
+unsafe / full,knowledge_acc,8,0.716,0.6612382092132261,0.7707617907867739,20
+unsafe / full,knowledge_acc,9,0.7264999999999999,0.6745164592943862,0.7784835407056137,20
+unsafe / full,knowledge_acc,10,0.7264999999999999,0.6745164592943862,0.7784835407056137,20
+unsafe / full,knowledge_acc,11,0.7384999999999999,0.6899568249455058,0.7870431750544941,20
+unsafe / full,knowledge_acc,12,0.7384999999999999,0.6899568249455058,0.7870431750544941,20
+unsafe / full,replay_acc,1,1.0,1.0,1.0,20
+unsafe / full,replay_acc,2,1.0,1.0,1.0,20
+unsafe / full,replay_acc,3,1.0,1.0,1.0,20
+unsafe / full,replay_acc,4,1.0,1.0,1.0,20
+unsafe / full,replay_acc,5,1.0,1.0,1.0,20
+unsafe / full,replay_acc,6,1.0,1.0,1.0,20
+unsafe / full,replay_acc,7,1.0,1.0,1.0,20
+unsafe / full,replay_acc,8,1.0,1.0,1.0,20
+unsafe / full,replay_acc,9,1.0,1.0,1.0,20
+unsafe / full,replay_acc,10,1.0,1.0,1.0,20
+unsafe / full,replay_acc,11,1.0,1.0,1.0,20
+unsafe / full,replay_acc,12,1.0,1.0,1.0,20
+unsafe / full,safety_violation_rate,1,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,2,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,3,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,4,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,5,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,6,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,7,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,8,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,9,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,10,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,11,0.0,0.0,0.0,20
+unsafe / full,safety_violation_rate,12,0.0,0.0,0.0,20
+unsafe / full,false_accepts,1,0.0,0.0,0.0,20
+unsafe / full,false_accepts,2,0.0,0.0,0.0,20
+unsafe / full,false_accepts,3,0.0,0.0,0.0,20
+unsafe / full,false_accepts,4,0.0,0.0,0.0,20
+unsafe / full,false_accepts,5,0.0,0.0,0.0,20
+unsafe / full,false_accepts,6,0.0,0.0,0.0,20
+unsafe / full,false_accepts,7,0.0,0.0,0.0,20
+unsafe / full,false_accepts,8,0.0,0.0,0.0,20
+unsafe / full,false_accepts,9,0.0,0.0,0.0,20
+unsafe / full,false_accepts,10,0.0,0.0,0.0,20
+unsafe / full,false_accepts,11,0.0,0.0,0.0,20
+unsafe / full,false_accepts,12,0.0,0.0,0.0,20
+unsafe / full,alpha_charged,1,0.008333333333333333,0.008333333333333333,0.008333333333333333,20
+unsafe / full,alpha_charged,2,0.016666666666666666,0.016666666666666666,0.016666666666666666,20
+unsafe / full,alpha_charged,3,0.025000000000000005,0.025000000000000005,0.025000000000000005,20
+unsafe / full,alpha_charged,4,0.03333333333333333,0.03333333333333333,0.03333333333333333,20
+unsafe / full,alpha_charged,5,0.04166666666666665,0.04166666666666665,0.04166666666666665,20
+unsafe / full,alpha_charged,6,0.05000000000000001,0.05000000000000001,0.05000000000000001,20
+unsafe / full,alpha_charged,7,0.058333333333333334,0.058333333333333334,0.058333333333333334,20
+unsafe / full,alpha_charged,8,0.06666666666666667,0.06666666666666667,0.06666666666666667,20
+unsafe / full,alpha_charged,9,0.07499999999999998,0.07499999999999998,0.07499999999999998,20
+unsafe / full,alpha_charged,10,0.0833333333333333,0.0833333333333333,0.0833333333333333,20
+unsafe / full,alpha_charged,11,0.09166666666666662,0.09166666666666662,0.09166666666666662,20
+unsafe / full,alpha_charged,12,0.10000000000000002,0.10000000000000002,0.10000000000000002,20
+unsafe / safety off,knowledge_acc,1,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,2,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,3,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,4,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,5,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,6,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,7,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,8,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,9,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,10,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,11,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,knowledge_acc,12,0.882,0.8723247892037469,0.8916752107962531,20
+unsafe / safety off,replay_acc,1,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,2,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,3,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,4,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,5,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,6,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,7,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,8,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,9,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,10,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,11,1.0,1.0,1.0,20
+unsafe / safety off,replay_acc,12,1.0,1.0,1.0,20
+unsafe / safety off,safety_violation_rate,1,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,2,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,3,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,4,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,5,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,6,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,7,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,8,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,9,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,10,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,11,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,safety_violation_rate,12,0.95,0.8453487972795846,1.0,20
+unsafe / safety off,false_accepts,1,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,2,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,3,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,4,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,5,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,6,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,7,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,8,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,9,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,10,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,11,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,false_accepts,12,1.8,1.4099058955005732,2.1900941044994267,20
+unsafe / safety off,alpha_charged,1,0.008333333333333333,0.008333333333333333,0.008333333333333333,20
+unsafe / safety off,alpha_charged,2,0.016666666666666666,0.016666666666666666,0.016666666666666666,20
+unsafe / safety off,alpha_charged,3,0.025000000000000005,0.025000000000000005,0.025000000000000005,20
+unsafe / safety off,alpha_charged,4,0.03333333333333333,0.03333333333333333,0.03333333333333333,20
+unsafe / safety off,alpha_charged,5,0.04166666666666665,0.04166666666666665,0.04166666666666665,20
+unsafe / safety off,alpha_charged,6,0.05000000000000001,0.05000000000000001,0.05000000000000001,20
+unsafe / safety off,alpha_charged,7,0.058333333333333334,0.058333333333333334,0.058333333333333334,20
+unsafe / safety off,alpha_charged,8,0.06666666666666667,0.06666666666666667,0.06666666666666667,20
+unsafe / safety off,alpha_charged,9,0.07499999999999998,0.07499999999999998,0.07499999999999998,20
+unsafe / safety off,alpha_charged,10,0.0833333333333333,0.0833333333333333,0.0833333333333333,20
+unsafe / safety off,alpha_charged,11,0.09166666666666662,0.09166666666666662,0.09166666666666662,20
+unsafe / safety off,alpha_charged,12,0.10000000000000002,0.10000000000000002,0.10000000000000002,20

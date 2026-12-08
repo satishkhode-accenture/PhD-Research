@@ -28,6 +28,19 @@ def test_mean_ci():
     assert isinstance(mean_ci([1, 2, 3])[0], float)
 
 
+def test_mean_ci_clipped_to_bounds():
+    m, lo, hi = mean_ci([0.9, 1.0, 1.0, 0.95], bounds=(0.0, 1.0))
+    assert hi == 1.0 and lo < m
+    assert mean_ci([0.9, 1.0, 1.0, 0.95])[2] > 1.0       # unclipped would exceed 1
+    assert mean_ci([0.0, 0.0, 0.0], bounds=(0.0, 1.0)) == (0.0, 0.0, 0.0)
+
+
+def test_final_rate_intervals_stay_in_unit_range(suite):
+    for res in suite:
+        for v, lo, hi in summarize(res).final.values():
+            assert 0.0 <= lo <= v <= hi <= 1.0
+
+
 def test_wilson_ci():
     p, lo, hi = wilson_ci(0, 10)
     assert p == 0.0 and lo == 0.0 and 0.2 < hi < 0.35
@@ -136,3 +149,14 @@ def test_tables(suite, tmp_path):
     assert len(lines) == 1 + 2 * len(CURVES) * 3
     with pytest.raises(ValueError):
         write_summary_csv([], str(tmp_path / "e.csv"))
+
+
+def test_stress_preset_and_threshold_overrides():
+    cfgs = PRESETS["stress"]()
+    assert len({c.name for c in cfgs}) == 4
+    assert ExperimentConfig.from_dict(cfgs[1].to_dict()) == cfgs[1]
+    small = dict(plan_cycles=3, n=60, n_eval=40, per_cycle=2)
+    from dataclasses import replace
+    on = run_experiment(replace(cfgs[2], **small), [0]).runs[0].records
+    off = run_experiment(replace(cfgs[3], **small), [0]).runs[0].records
+    assert sum(r.accepted_bad for r in off) >= sum(r.accepted_bad for r in on)

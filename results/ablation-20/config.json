@@ -14,7 +14,9 @@
     "n_eval": 200,
     "good_fraction": 0.5,
     "mix": null,
-    "patience": null
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
   },
   {
     "name": "spending / static",
@@ -31,7 +33,9 @@
     "n_eval": 200,
     "good_fraction": 0.5,
     "mix": null,
-    "patience": null
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
   },
   {
     "name": "spending / rotating",
@@ -48,6 +52,8 @@
     "n_eval": 200,
     "good_fraction": 0.5,
     "mix": null,
-    "patience": null
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
   }
 ]

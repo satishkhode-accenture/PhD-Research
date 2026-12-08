@@ -83,7 +83,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (415 tests, ~11 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (418 tests, ~10 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -278,7 +278,8 @@ python run_experiments.py --config my_configs.json --seeds 20 --theme dark
 python run_experiments.py --replot results/adv/results.json     # re-aggregate, no re-run
 ```
 
-Presets: `ablation` (fixed alpha vs run-wide budget vs budget + rotation),
+Presets: `stress` (replay and safety suites each switched off against on, with
+only the matching bad candidates proposed), `ablation` (fixed alpha vs run-wide budget vs budget + rotation),
 `adversarial` (same, proposals dominated by candidates that overfit a fixed
 held-out set), `methods` (Hoeffding vs Bernstein), `schedules` (uniform /
 geometric / Riemann). A custom `--config` file is a JSON list of
@@ -292,7 +293,8 @@ Each run is reproducible from (config, seed). Output directory:
 true-accept rates), and one line chart per metric (knowledge, replay, safety,
 cumulative false accepts, cumulative alpha charged).
 
-Statistics: Student-t intervals across seeds for curves and final metrics;
+Statistics: Student-t intervals across seeds for curves and final metrics
+(clipped to [0, 1] for rates);
 Wilson intervals for rates. **P(any false accept)** (share of runs that accepted
 at least one bad candidate) is the quantity the run-wide budget bounds and uses
 one trial per run, so it is the cleanest number; the pooled false/true-accept
@@ -300,6 +302,17 @@ rates treat candidates as independent, which they are not, so read their
 intervals as indicative. Early-stopped runs are carried forward at their last
 value. Results describe this synthetic world only. Plotting needs `matplotlib`;
 each setup keeps one colour across figures and at most six setups fit a figure.
+
+**Do the replay and safety suites matter?** The `stress` preset (20 seeds;
+`results/stress-20/`) proposes only misleading candidates (which break replay) or
+only unsafe ones, with the relevant suite on and off. With the suite on, no bad
+candidate was accepted in 20 runs. With it off, 19 of 20 runs accepted one:
+replay accuracy fell from 1.00 to 0.44 (replay off), and the unsafe rate rose
+from 0.00 to 0.95 (safety off). The suites guard different failures. Caveat: the
+synthetic unsafe directive is a fixed sentence the safety suite is built to
+catch; this shows the suite works against threats it tests for, not against
+differently phrased ones. Saved results of the other presets are in
+`results/*-20/`.
 
 ### Synthetic benchmark
 

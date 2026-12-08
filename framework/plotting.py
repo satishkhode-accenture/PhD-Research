@@ -21,7 +21,7 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
-from .analysis import CURVES, curve, summarize
+from .analysis import CURVE_BOUNDS, CURVES, curve, summarize
 from .experiments import ExperimentResult
 
 LIGHT = dict(surface="#ffffff", ink="#191919", ink2="#666666", grid="#e7e7e7",
@@ -116,7 +116,7 @@ def _plot_curves(ax, results, key, colors, t, level, label_ends=True, small=Fals
     prop = key in PROPORTION_KEYS
     series = []
     for res in results:
-        c = curve(res.runs, values, level)
+        c = curve(res.runs, values, level, bounds=CURVE_BOUNDS.get(key))
         if not c["cycle"]:
             continue
         series.append((res.config.name, np.array(c["cycle"], float), np.array(c["mean"], float),
