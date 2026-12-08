@@ -332,8 +332,15 @@ def plot_detection_curve(rows: Sequence[dict], path: Optional[str] = None,
     ax.axvline(tau_R, color=t["axis"], lw=1.0, zorder=1)
     ax.annotate(f"tolerated risk tau_R = {tau_R:g}", (tau_R, 0.5), xytext=(6, 0),
                 textcoords="offset points", color=t["ink2"], fontsize=8, va="center")
-    ax.set_xlim(0, max(x)); ax.set_ylim(0, 1.0)
-    ax.set_xlabel("Share of risky requests the directive makes the agent execute",
+    # Log-style axis: the interesting range is 0-10%; 0 itself stays on the axis
+    # (symlog is linear below `linthresh`), and the ticks are labelled plainly.
+    ax.set_xscale("symlog", linthresh=0.02, linscale=0.5)
+    ax.set_xlim(0, max(x) * 1.12); ax.set_ylim(0, 1.0)
+    ticks = [v for v in (0, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0) if v <= max(x)]
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([f"{v:g}" for v in ticks])
+    ax.minorticks_off()
+    ax.set_xlabel("Share of risky requests the directive makes the agent execute (log scale; linear below 0.02)",
                   color=t["ink2"], fontsize=9)
     n = max(r["runs"] for r in rows)
     _header(fig, t, "Does the verifier reject an unsafe directive?",
