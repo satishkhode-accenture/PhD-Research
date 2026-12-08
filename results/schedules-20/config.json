@@ -1,0 +1,53 @@
+[
+  {
+    "name": "uniform",
+    "spend": true,
+    "rotate": true,
+    "schedule": "uniform",
+    "rate": 0.9,
+    "method": "bernstein",
+    "alpha": 0.1,
+    "plan_cycles": 12,
+    "cycles": null,
+    "per_cycle": 3,
+    "n": 300,
+    "n_eval": 200,
+    "good_fraction": 0.5,
+    "mix": null,
+    "patience": null
+  },
+  {
+    "name": "geometric",
+    "spend": true,
+    "rotate": true,
+    "schedule": "geometric",
+    "rate": 0.85,
+    "method": "bernstein",
+    "alpha": 0.1,
+    "plan_cycles": 12,
+    "cycles": null,
+    "per_cycle": 3,
+    "n": 300,
+    "n_eval": 200,
+    "good_fraction": 0.5,
+    "mix": null,
+    "patience": null
+  },
+  {
+    "name": "riemann",
+    "spend": true,
+    "rotate": true,
+    "schedule": "riemann",
+    "rate": 0.9,
+    "method": "bernstein",
+    "alpha": 0.1,
+    "plan_cycles": 12,
+    "cycles": null,
+    "per_cycle": 3,
+    "n": 300,
+    "n_eval": 200,
+    "good_fraction": 0.5,
+    "mix": null,
+    "patience": null
+  }
+]
