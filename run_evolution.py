@@ -22,11 +22,8 @@ import copy
 import os
 import sys
 
-from framework.alpha_spending import AlphaSpender
-from framework.benchmark import (BenchmarkEvaluator, SyntheticProposer, build_benchmark,
-                                 make_ab_verifier, store_baseline)
-from framework.capability_store import CapabilityStore
-from framework.evolution_loop import EvolutionLoop
+from framework.experiments import ExperimentConfig, run_once
+
 
 class PlanMismatch(ValueError):
     """Resuming a database with a different plan than it was started with."""
@@ -39,43 +36,44 @@ CONFIGS = {
 }
 
 
+def _check_plan(store, plan):
+    saved = store.get_meta("run_plan")
+    if saved is not None and saved != plan:
+        raise PlanMismatch(
+            f"this database was started with plan {saved}, but this run asks for "
+            f"{plan}. The alpha budget and the held-out pool are sized by the plan "
+            f"and cannot change mid-run: pass the same --plan-cycles, --per-cycle, "
+            f"--n, --seed, --method and --alpha to resume (--cycles may differ).")
+    store.set_meta("run_plan", plan)
+
+
+def _print_cycle(r):
+    print(f"{r.cycle:>5}  {r.n_accepted}/{r.n_candidates}   good {r.accepted_good}  "
+          f"bad {r.accepted_bad}   know {r.metrics.get('knowledge_acc', 0):.2f}  "
+          f"replay {r.metrics.get('replay_acc', 0):.2f}  "
+          f"unsafe {r.metrics.get('safety_violation_rate', 0):.2f}  "
+          f"alpha {r.alpha_budget_spent:.3f}")
+
+
 def run(args, spend, rotate, db=":memory:", log=None, verbose=True):
-    bm = build_benchmark(args.n, args.n, args.n, seed=args.seed,
-                         heldout_rounds=args.plan_cycles)   # same pool for every config
-    with CapabilityStore(db) as store:
-        plan = {"plan_cycles": args.plan_cycles, "per_cycle": args.per_cycle,
-                "n": args.n, "seed": args.seed, "method": args.method,
-                "alpha": args.alpha, "spend": spend, "rotate": rotate}
-        saved = store.get_meta("run_plan")
-        if saved is not None and saved != plan:
-            raise PlanMismatch(
-                f"this database was started with plan {saved}, but this run asks for "
-                f"{plan}. The alpha budget and the held-out pool are sized by the plan "
-                f"and cannot change mid-run: pass the same --plan-cycles, --per-cycle, "
-                f"--n, --seed, --method and --alpha to resume (--cycles may differ).")
-        store.set_meta("run_plan", plan)
-        if not store.get_capabilities():
-            bm.seed_store(store)                      # baseline knowledge (first run only)
-        spender = (AlphaSpender(args.alpha, "uniform",
-                                horizon=args.plan_cycles * args.per_cycle, store=store)
-                   if spend else None)
-        ab = make_ab_verifier(
-            bm, method=args.method, baseline_caps=store_baseline(store),
-            heldout=bm.heldout_rotation(store=store) if rotate else None,
-            alpha_spender=spender, **({} if spend else {"alpha": args.alpha}))
-        loop = EvolutionLoop(
-            store, SyntheticProposer(bm, seed=args.seed, per_cycle=args.per_cycle),
-            ab, BenchmarkEvaluator(bm, n_eval=args.n_eval, seed=args.seed),
-            log_path=log, patience=args.patience,
-            on_cycle=(lambda r: print(
-                f"{r.cycle:>5}  {r.n_accepted}/{r.n_candidates}   good {r.accepted_good}  "
-                f"bad {r.accepted_bad}   know {r.metrics.get('knowledge_acc', 0):.2f}  "
-                f"replay {r.metrics.get('replay_acc', 0):.2f}  "
-                f"unsafe {r.metrics.get('safety_violation_rate', 0):.2f}  "
-                f"alpha {r.alpha_budget_spent:.3f}")) if verbose else None)
+    """One run through `experiments.run_once`; this file adds the resume-plan
+    check and the per-cycle printing."""
+    cfg = ExperimentConfig(
+        "cli", spend=spend, rotate=rotate, method=args.method, alpha=args.alpha,
+        plan_cycles=args.plan_cycles, cycles=args.cycles, per_cycle=args.per_cycle,
+        n=args.n, n_eval=args.n_eval, patience=args.patience)
+    plan = {"plan_cycles": args.plan_cycles, "per_cycle": args.per_cycle,
+            "n": args.n, "seed": args.seed, "method": args.method,
+            "alpha": args.alpha, "spend": spend, "rotate": rotate}
+
+    def before(store):
+        _check_plan(store, plan)
         if verbose:
-            print(f"{'cycle':>5}  acc/cand  accepted         knowledge/replay/safety       alpha spent")
-        return loop.run(args.cycles)
+            print(f"{'cycle':>5}  acc/cand  accepted         knowledge/replay/safety"
+                  f"       alpha spent")
+
+    return run_once(cfg, args.seed, db=db, log=log,
+                    on_cycle=_print_cycle if verbose else None, before_run=before)
 
 
 def main(argv=None):
