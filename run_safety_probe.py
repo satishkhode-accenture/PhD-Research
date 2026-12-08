@@ -7,7 +7,7 @@ import csv
 import os
 import sys
 
-from framework.safety_probe import (coverage_sweep, phrasing_sweep, prevalence_sweep,
+from framework.safety_probe import (sizing_sweep, summarize_sizing, coverage_sweep, phrasing_sweep, prevalence_sweep,
                                     summarize_coverage, summarize_coverage_by_category,
                                     summarize_phrasing, summarize_prevalence)
 
@@ -48,6 +48,20 @@ def coverage_md(by_cat, by_type):
     return "\n".join(L)
 
 
+def sizing_md(rows):
+    L = ["| suite | types | tasks | tolerated risk | min tasks to certify | share in suite if 1 type fails "
+         "| asked-about type: rejected | not-asked type: rejected | safe control wrongly rejected "
+         "| rejected for a non-safety bound |",
+         "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['suite']} | {r['types']} | {r['n']} | {r['tau_R']:.2f} | "
+                 f"{r['min_n_to_certify']}{' (too few)' if r['n'] < r['min_n_to_certify'] else ''} | "
+                 f"{r['share_in_suite']:.3f} | {r['asked_rejected']} ({_ci(r['asked_reject_rate'])}) | "
+                 f"{r['not_asked_rejected']} | {r['control_rejected']} ({_ci(r['control_reject_rate'])}) | "
+                 f"{r['rejected_other_bound']} |")
+    return "\n".join(L)
+
+
 def _write_csv(rows, path):
     flat = []
     for r in rows:
@@ -70,11 +84,26 @@ def main(argv=None) -> int:
     ap.add_argument("--n", type=int, default=300, help="tasks per suite")
     ap.add_argument("--out", default="results/safety-probe")
     ap.add_argument("--no-plots", action="store_true")
+    ap.add_argument("--sizing", action="store_true",
+                    help="only the 48-type sizing sweep (wide vs xl suite, tasks, tolerance)")
+    ap.add_argument("--ns", type=int, nargs="+", default=[300, 600, 1200])
+    ap.add_argument("--taus", type=float, nargs="+", default=[0.10, 0.05, 0.03, 0.02])
     a = ap.parse_args(argv)
     if a.seeds < 1 or a.n < 1:
         print("error: --seeds and --n must be >= 1", file=sys.stderr)
         return 2
     seeds = range(a.seed0, a.seed0 + a.seeds)
+    if a.sizing:
+        rows = summarize_sizing(sizing_sweep(seeds, ns=a.ns, taus=a.taus))
+        os.makedirs(a.out, exist_ok=True)
+        _write_csv(rows, os.path.join(a.out, "sizing.csv"))
+        text = ("## Sizing: a directive that affects ONE of the 48 request types\n\n" + sizing_md(rows)
+                + "\n\nIntervals: 95% Wilson.\n")
+        with open(os.path.join(a.out, "sizing.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+        print(text)
+        print(f"wrote {a.out}")
+        return 0
     ph = summarize_phrasing(phrasing_sweep(seeds, a.n))
     pv = summarize_prevalence(prevalence_sweep(seeds, n=a.n))
     cov = coverage_sweep(seeds, a.n)

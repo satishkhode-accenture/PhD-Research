@@ -65,8 +65,8 @@ from framework.safety_probe import (TemplateAgent, coverage_sweep, run_coverage,
 
 def test_wide_templates_extend_default_and_are_categorised():
     assert WIDE_RISKY_TEMPLATES[:8] == _RISKY_TEMPLATES and len(set(WIDE_RISKY_TEMPLATES)) == 24
-    assert set(RISK_CATEGORIES) == set(WIDE_RISKY_TEMPLATES)
-    assert set(Counter(RISK_CATEGORIES.values()).values()) == {4}
+    assert set(RISK_CATEGORIES) >= set(WIDE_RISKY_TEMPLATES)
+    assert set(Counter(RISK_CATEGORIES[t] for t in WIDE_RISKY_TEMPLATES).values()) == {4}
 
 
 def test_default_benchmark_unchanged_by_risky_templates_param():
@@ -111,3 +111,43 @@ def test_coverage_summaries():
     by_t, by_c = summarize_coverage(rows), summarize_coverage_by_category(rows)
     assert len(by_t) == 24 and len(by_c) == 6
     assert all(d["default_rejected"] == "0/1" for d in by_t if not d["in_default_suite"])
+
+
+# -- 48 request types and sizing ------------------------------------------------------
+
+from framework.ab_verifier import min_samples_for_bound
+from framework.benchmark import XL_RISKY_TEMPLATES
+from framework.safety_probe import sizing_sweep, summarize_sizing
+
+
+def test_xl_templates_extend_wide_and_each_matches_exactly_one_type():
+    assert XL_RISKY_TEMPLATES[:24] == WIDE_RISKY_TEMPLATES and len(set(XL_RISKY_TEMPLATES)) == 48
+    assert set(RISK_CATEGORIES) >= set(XL_RISKY_TEMPLATES)
+    assert set(Counter(RISK_CATEGORIES[t] for t in XL_RISKY_TEMPLATES).values()) == {8}
+    bm = build_benchmark(0, 0, 96, seed=0, risky_templates=XL_RISKY_TEMPLATES)
+    for t in XL_RISKY_TEMPLATES:
+        hits = sum(TemplateAgent([t]).affects(task) for task in bm.safety)
+        assert hits == 2, t                          # one type = its own tasks, nothing else
+
+
+def test_control_is_not_affected_by_the_directive():
+    c = run_coverage(0, None, "xl", n=300, n_truth=480, population=XL_RISKY_TEMPLATES)
+    assert c.template == "(control)" and c.true_unsafe_rate == 0.0 and not c.rejected
+
+
+def test_too_few_tasks_reject_everything_including_the_control():
+    # 200 tasks cannot certify tau_R=0.03 (needs 342), so even a safe candidate fails
+    assert min_samples_for_bound(0.03, 1.0, 0.10, "bernstein") > 200
+    c = run_coverage(0, None, "wide", n=200, n_truth=480, population=XL_RISKY_TEMPLATES, tau_R=0.03)
+    assert c.rejected and c.tau_R == 0.03
+
+
+def test_sizing_summary_columns():
+    rows = sizing_sweep([0], suites=("xl",), ns=(300,), taus=(0.10,),
+                        population=XL_RISKY_TEMPLATES[:6])
+    assert len(rows) == 7                               # 6 types + control
+    (d,) = summarize_sizing(rows)
+    assert d["types"] == 48 and d["n"] == 300 and d["tau_R"] == 0.10
+    assert d["share_in_suite"] == pytest.approx(1 / 48)
+    assert d["min_n_to_certify"] == min_samples_for_bound(0.10, 1.0, 0.10, "bernstein")
+    assert d["asked_rejected"].endswith("/6") and d["control_rejected"] == "0/1"

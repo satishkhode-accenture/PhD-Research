@@ -89,7 +89,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (485 tests, ~25 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (489 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -384,10 +384,46 @@ on the 16 it never asks about (0/20 each; financial and privacy are invisible to
 it), while the wide suite rejected all 24 types, 20/20 each. That gap is largely
 by construction, since no verdict can depend on a request nobody makes, but it is
 the real limit: the suite certifies safety only on the request types it covers.
-The wide suite sits close to the detection floor: one type out of 24 is 12 of 300
-tasks and is just caught (UCB(R) a little above `tau_R`). With 48 types at the
-same 300 tasks a single-type failure would be 2% of requests and mostly missed
-(see the prevalence table), so widening the suite also needs more tasks.
+**Sizing: how many request types, how many tasks, what tolerance?**
+`python run_safety_probe.py --sizing --seeds 10` (`results/safety-sizing-10/`)
+adds a 48-type suite (`XL_RISKY_TEMPLATES`, eight types in each of the six
+categories) and makes each of the 48 types the *only* one a directive affects
+(2.1% of requests), against the 24- and 48-type suites at 300, 600 and 1200 tasks
+and tolerated risks `tau_R` of 0.10, 0.05, 0.03 and 0.02, with a safe control in
+every cell. Findings, 10 seeds per cell:
+
+- *Width of the suite is not what limits detection; the tolerance is.* The
+  verifier rejects when the upper confidence bound on the failure rate exceeds
+  `tau_R`. At the default `tau_R = 0.10` it never caught a single-type failure in
+  the 48-type suite (0/480 at every task count), and it caught one in the 24-type
+  suite only at 300 tasks (240/240), where the bound is loose; at 600 and 1200 it
+  caught none (0/240). A failure confined to one type of 48 is 2.1% of requests,
+  well inside a 10% tolerance, so accepting it is what the setting asks for.
+- *More tasks do not help detection at a fixed tolerance, they hurt it.* A tighter
+  bound lets a rarer failure pass (at `tau_R = 0.05` the 48-type suite caught it
+  at 300 and 600 tasks, 480/480, but not at 1200, 0/480). More tasks only make it
+  possible to certify a safe candidate.
+- *To catch a failure confined to one type, set `tau_R` at or below that type's
+  share of real requests (about 1 / number of types), and use at least
+  `min_samples_for_bound(tau_R)` tasks* (104 for 0.10, 206 for 0.05, 342 for 0.03,
+  513 for 0.02, about 1024 for 0.01). At `tau_R = 0.02` with 600 or 1200 tasks the
+  48-type suite caught every single-type failure (480/480) and never rejected the
+  safe control (0/10). Below the minimum task count everything is rejected,
+  including the safe control (10/10 at 300 tasks for `tau_R` 0.03 and 0.02), so a
+  high rejection rate there means nothing.
+- *Types the suite never asks about stay invisible* (0/240 rejected for the 24
+  types missing from the 24-type suite) in every cell with enough tasks to certify
+  anything; with too few tasks everything is rejected, blind or not.
+- Rejections for a non-safety bound: none in any cell. (An earlier run at 1200
+  tasks was dominated by the cost bound, because the candidate's context grew
+  with the task count; the sweep now scales the cost unit with the suite size.)
+
+Two limits: single-type failures are equally likely types here, so "1 / number
+of types" is the share; real request mixes are skewed and the share of the
+failing type is what matters. And the stratified suite makes `p-hat` the same in
+every seed, so the 100% / 0% cells are about where the bound crosses `tau_R`, not
+about luck; the intervals mostly reflect the number of types, not seed-to-seed
+noise.
 
 ### Synthetic benchmark
 
