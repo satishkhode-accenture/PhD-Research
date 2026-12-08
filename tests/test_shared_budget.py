@@ -165,3 +165,59 @@ def test_a_store_without_a_budget_is_unchanged():
     with CapabilityStore() as st:
         assert VerifiedEvolutionGate(st).apply([simulated()])[0].decision == "ACCEPT"
         assert st.get_meta("alpha_budget_key") is None
+
+
+# -- real processes ---------------------------------------------------------------------
+
+import json
+import os
+import subprocess
+import sys
+
+WORKER = os.path.join(os.path.dirname(__file__), "budget_worker.py")
+
+
+def run_workers(tmp_path, procs=4, n=40, naive=False):
+    db, go = str(tmp_path / "shared.db"), str(tmp_path / "go")
+    with CapabilityStore(db) as st:                 # create the schema and the budget first
+        AlphaSpender(0.10, "geometric", rate=0.95, store=st)
+    outs = [str(tmp_path / f"out{i}.json") for i in range(procs)]
+    ps = [subprocess.Popen([sys.executable, WORKER, db, go, o, str(n), "1" if naive else "0"],
+                           stderr=subprocess.PIPE) for o in outs]
+    open(go, "w").close()                           # release them together
+    errs = [p.communicate(timeout=120)[1].decode() for p in ps]
+    assert all(p.returncode == 0 for p in ps), errs
+    levels = [x for o in outs for x in json.load(open(o))]
+    with CapabilityStore(db) as st:
+        return levels, st.get_meta("alpha_spender")["tests"]
+
+
+def test_parallel_processes_share_one_budget(tmp_path):
+    procs, n = 4, 40
+    levels, tests = run_workers(tmp_path, procs, n)
+    ref = AlphaSpender(0.10, "geometric", rate=0.95)
+    assert tests == procs * n                                             # no lost update
+    assert sorted(levels) == sorted(ref.alpha_at(k) for k in range(1, procs * n + 1))
+    assert len(set(levels)) == len(levels)                                # no level used twice
+    assert sum(levels) <= 0.10 + 1e-12                                    # the cap holds
+
+
+def test_the_check_has_teeth_a_non_atomic_counter_loses_updates(tmp_path):
+    # Same workers, but with the old read-then-write counter: updates are lost, so this
+    # test would fail against a regression to that scheme (and proves the one above is
+    # not passing just because the processes ran one after another).
+    lost = 0
+    for attempt in range(3):
+        sub = tmp_path / f"naive{attempt}"
+        sub.mkdir()
+        levels, tests = run_workers(sub, procs=4, n=60, naive=True)
+        lost = 4 * 60 - tests
+        if lost > 0:
+            break
+    assert lost > 0, "expected the non-atomic counter to lose updates under contention"
+
+
+def test_many_processes_waiting_for_the_lock_do_not_fail(tmp_path):
+    # 8 processes starting together used to hit "database is locked" (5 s default wait).
+    levels, tests = run_workers(tmp_path, procs=8, n=50)
+    assert tests == 400 and len(set(levels)) == 400 and sum(levels) <= 0.10 + 1e-12

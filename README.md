@@ -89,7 +89,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (481 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (484 tests, ~45 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -196,6 +196,16 @@ same level twice. Rules that make the guarantee cover the whole store:
   off). A store with no budget is unaffected;
 - `alpha_spending.budget_status(store)` reports tests run, spent, remaining and
   whether a uniform budget is exhausted.
+
+Tested with real processes (`tests/budget_worker.py`): 4 and 8 processes started
+together on one file each spent 160 to 800 tests, every level was used exactly
+once and the total stayed within the budget; the same workers using a plain
+read-then-write counter lose updates, so the test would catch a regression to
+that. Eight simultaneous processes initially hit SQLite's 5 s lock wait
+("database is locked"); `CapabilityStore(timeout=...)` now waits 60 s by default.
+It failed safe (nothing was charged), but a run should not die waiting. Only
+tested on one Windows machine with a local temp file: network and cloud-synced
+folders have unreliable file locking, so do not share a store file over them.
 
 A uniform budget is a hard cap on tests for the life of the store: when it is
 spent, no further candidate can be certified and the store needs a new budget

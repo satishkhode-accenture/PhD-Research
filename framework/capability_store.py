@@ -46,13 +46,16 @@ class CapabilityEntry:
 class CapabilityStore:
     """Persistent store for Memory, Knowledge, and Skills."""
 
-    def __init__(self, db_path: str = ":memory:", approval_key=None):
+    def __init__(self, db_path: str = ":memory:", approval_key=None, timeout: float = 60.0):
         """`approval_key` (bytes or str; default: env CAPSTORE_APPROVAL_KEY) makes
-        skill approvals tamper-evident - see "Human review of skills" below."""
+        skill approvals tamper-evident - see "Human review of skills" below.
+        `timeout`: seconds to wait for another process's write lock before raising
+        "database is locked" (SQLite's default of 5 s is too short when many runs
+        share one file)."""
         key = approval_key if approval_key is not None else os.environ.get("CAPSTORE_APPROVAL_KEY")
         self._key = key.encode("utf-8") if isinstance(key, str) else (key or None)
         self.db_path = db_path
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=timeout)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._init_schema()
