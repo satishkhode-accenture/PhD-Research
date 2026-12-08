@@ -1,0 +1,24 @@
+[
+  {
+    "name": "spending / rotating",
+    "spend": true,
+    "rotate": true,
+    "schedule": "uniform",
+    "rate": 0.9,
+    "method": "bernstein",
+    "alpha": 0.1,
+    "plan_cycles": 12,
+    "cycles": null,
+    "per_cycle": 3,
+    "n": 300,
+    "n_eval": 200,
+    "good_fraction": 0.5,
+    "mix": {
+      "good": 0.2,
+      "overfit": 0.8
+    },
+    "patience": null,
+    "tau_F": null,
+    "tau_R": null
+  }
+]
