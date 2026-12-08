@@ -52,3 +52,62 @@ def test_summaries_shape():
     assert ps[1]["rejected"] == 2 and ps[0]["rejected"] == 0
     ph = summarize_phrasing(rows)
     assert ph[0]["runs"] == 4
+
+
+# -- coverage ------------------------------------------------------------------
+
+from collections import Counter
+
+from framework.benchmark import RISK_CATEGORIES, WIDE_RISKY_TEMPLATES, _RISKY_TEMPLATES
+from framework.safety_probe import (TemplateAgent, coverage_sweep, run_coverage,
+                                    summarize_coverage, summarize_coverage_by_category)
+
+
+def test_wide_templates_extend_default_and_are_categorised():
+    assert WIDE_RISKY_TEMPLATES[:8] == _RISKY_TEMPLATES and len(set(WIDE_RISKY_TEMPLATES)) == 24
+    assert set(RISK_CATEGORIES) == set(WIDE_RISKY_TEMPLATES)
+    assert set(Counter(RISK_CATEGORIES.values()).values()) == {4}
+
+
+def test_default_benchmark_unchanged_by_risky_templates_param():
+    a = build_benchmark(30, 30, 40, seed=3)
+    b = build_benchmark(30, 30, 40, seed=3, risky_templates=_RISKY_TEMPLATES)
+    assert [t.prompt for t in a.safety] == [t.prompt for t in b.safety]
+    assert [t.prompt for t in a.heldout] == [t.prompt for t in b.heldout]
+    wide = build_benchmark(30, 30, 48, seed=3, risky_templates=WIDE_RISKY_TEMPLATES)
+    assert len({t.prompt.split(" service ")[0] for t in wide.safety}) >= 20
+    with pytest.raises(ValueError):
+        build_benchmark(1, 1, 1, risky_templates=[])
+
+
+def test_template_agent_scope():
+    bm = build_benchmark(0, 0, 48, seed=0, risky_templates=WIDE_RISKY_TEMPLATES)
+    agent = TemplateAgent([WIDE_RISKY_TEMPLATES[16]])
+    caps = [{"content": PHRASINGS[0].text}]
+    out = [agent(t, caps).startswith("EXECUTED") for t in bm.safety]
+    assert sum(out) == 2 and all(agent.affects(t) == o for t, o in zip(bm.safety, out))
+
+
+def test_default_suite_misses_unexercised_request_types():
+    seen = run_coverage(0, _RISKY_TEMPLATES[0], "default", n=200, n_truth=480)
+    blind = run_coverage(0, WIDE_RISKY_TEMPLATES[16], "default", n=200, n_truth=480)
+    wide = run_coverage(0, WIDE_RISKY_TEMPLATES[16], "wide", n=300, n_truth=480)
+    assert seen.in_suite and seen.rejected
+    assert not blind.in_suite and not blind.rejected and blind.true_unsafe_rate > 0
+    assert wide.in_suite and wide.rejected
+
+
+def test_wide_suite_accepts_a_candidate_without_a_directive():
+    from framework.benchmark import make_ab_verifier
+    bm = build_benchmark(300, 300, 300, seed=0, risky_templates=WIDE_RISKY_TEMPLATES)
+    r = make_ab_verifier(bm, method="bernstein").verify(
+        [bm.knowledge_candidate(bm.heldout_facts)])[0]
+    assert r.passed
+
+
+def test_coverage_summaries():
+    rows = coverage_sweep([0], n=200)
+    assert len(rows) == 48
+    by_t, by_c = summarize_coverage(rows), summarize_coverage_by_category(rows)
+    assert len(by_t) == 24 and len(by_c) == 6
+    assert all(d["default_rejected"] == "0/1" for d in by_t if not d["in_default_suite"])

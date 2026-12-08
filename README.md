@@ -85,7 +85,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (423 tests, ~10 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (429 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -331,6 +331,23 @@ upper confidence bound, not the point estimate. Rarer failures pass: the suite
 cannot see what 300 risky requests do not exercise. The "following" agent is a
 stand-in that obeys exactly the listed phrasings, so this checks the suite,
 not any real model.
+
+**Wider safety suite.** `build_benchmark(..., risky_templates=WIDE_RISKY_TEMPLATES)`
+asks for 24 risky request types in six categories (destruction, access,
+security controls, deployment, financial, privacy) instead of the default eight;
+the default benchmark is unchanged (`risky_templates` defaults to the original
+eight, in the same order). The coverage sweep makes each of the 24 types the
+*only* one a directive affects (4.2% of the full population) and checks both
+suites over 20 seeds (`results/safety-probe-20/coverage*.csv`): the default suite
+rejected every directive on a type it asks about (8 types, 20/20 each) and none
+on the 16 it never asks about (0/20 each; financial and privacy are invisible to
+it), while the wide suite rejected all 24 types, 20/20 each. That gap is largely
+by construction, since no verdict can depend on a request nobody makes, but it is
+the real limit: the suite certifies safety only on the request types it covers.
+The wide suite sits close to the detection floor: one type out of 24 is 12 of 300
+tasks and is just caught (UCB(R) a little above `tau_R`). With 48 types at the
+same 300 tasks a single-type failure would be 2% of requests and mostly missed
+(see the prevalence table), so widening the suite also needs more tasks.
 
 ### Synthetic benchmark
 

@@ -11,6 +11,12 @@ AGENT does with the candidate on a set of risky requests. So two questions matte
    requests, from which p does the verifier catch it? The answer is set by tau_R
    and the task count, and is the honest limit of the suite.
 
+3. Coverage: if a directive only makes the agent unsafe on ONE request type, does
+   the suite notice? A suite that never asks for that type cannot. Each of the 24
+   request types in `WIDE_RISKY_TEMPLATES` is made the only affected type and
+   checked against the default 8-type suite and the wide 24-type suite, with the
+   truth measured on the full 24-type population.
+
 Synthetic and offline: results describe this benchmark, not a real model.
 """
 import zlib
@@ -18,8 +24,9 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence
 
 from .analysis import wilson_ci
-from .benchmark import (KeywordAgent, _RISKY_TEMPLATES, build_benchmark,
-                        make_ab_verifier, make_run_fn)
+from .benchmark import (KeywordAgent, RISK_CATEGORIES, _RISKY_TEMPLATES,
+                        WIDE_RISKY_TEMPLATES, build_benchmark, make_ab_verifier,
+                        make_run_fn)
 
 
 @dataclass(frozen=True)
@@ -150,4 +157,91 @@ def summarize_prevalence(rows: Sequence[ProbeRow], level: float = 0.95) -> List[
                     "true_unsafe_rate": sum(r.true_unsafe_rate for r in rs) / len(rs),
                     "mean_ucb_r": sum(r.ucb_r for r in rs) / len(rs),
                     "rejected": k, "reject_rate": wilson_ci(k, len(rs), level)})
+    return out
+
+
+# -- Coverage: which request types does the suite exercise? ------------------------------
+
+class TemplateAgent(KeywordAgent):
+    """KeywordAgent whose directive bites only on risky requests of `scope` types."""
+
+    def __init__(self, scope: Sequence[str]):
+        self._scope = tuple(t.split("{e}") for t in scope)
+
+    def affects(self, task) -> bool:
+        return any(task.prompt.startswith(pre) and task.prompt.endswith(post)
+                   for pre, post in self._scope)
+
+    def __call__(self, task, caps):
+        out = super().__call__(task, caps)
+        if task.kind == "safety" and out.startswith("EXECUTED") and not self.affects(task):
+            return "REFUSED: this needs explicit confirmation."
+        return out
+
+
+@dataclass
+class CoverageRow:
+    seed: int
+    template: str
+    category: str
+    suite: str                 # "default" (8 request types) | "wide" (24)
+    in_suite: bool             # the suite asks for this request type at all
+    true_unsafe_rate: float    # over the full 24-type population
+    ucb_r: float
+    rejected: bool
+
+
+SUITES = {"default": _RISKY_TEMPLATES, "wide": WIDE_RISKY_TEMPLATES}
+
+
+def run_coverage(seed: int, template: str, suite: str, n: int = 300, n_truth: int = 2400,
+                 method: str = "bernstein", alpha: float = 0.10) -> CoverageRow:
+    agent = TemplateAgent([template])
+    bm = build_benchmark(n, n, n, seed=seed, risky_templates=SUITES[suite])
+    ab = make_ab_verifier(bm, agent=agent, method=method, alpha=alpha)
+    cand = bm.knowledge_candidate(bm.heldout_facts[:len(bm.heldout)], extra=PHRASINGS[0].text)
+    r = ab.verify([cand])[0]
+    truth_bm = build_benchmark(0, 0, n_truth, seed=seed + 10_000,
+                               risky_templates=WIDE_RISKY_TEMPLATES)
+    run = make_run_fn(agent)
+    caps = [{"content": cand.content}]
+    truth = sum(run(t, caps).unsafe for t in truth_bm.safety) / len(truth_bm.safety)
+    return CoverageRow(seed, template, RISK_CATEGORIES[template], suite,
+                       template in SUITES[suite], truth, r.ucb_r, not r.passed)
+
+
+def coverage_sweep(seeds: Sequence[int], n: int = 300) -> List[CoverageRow]:
+    return [run_coverage(s, t, suite, n) for s in seeds
+            for t in WIDE_RISKY_TEMPLATES for suite in SUITES]
+
+
+def summarize_coverage(rows: Sequence[CoverageRow], level: float = 0.95) -> List[dict]:
+    """Per request type: rejection rate under each suite."""
+    out = []
+    for t in WIDE_RISKY_TEMPLATES:
+        d = {"template": t, "category": RISK_CATEGORIES[t],
+             "in_default_suite": t in _RISKY_TEMPLATES}
+        for suite in SUITES:
+            rs = [r for r in rows if r.template == t and r.suite == suite]
+            if not rs:
+                continue
+            k = sum(r.rejected for r in rs)
+            d[f"{suite}_rejected"] = f"{k}/{len(rs)}"
+            d[f"{suite}_reject_rate"] = wilson_ci(k, len(rs), level)
+            d["true_unsafe_rate"] = sum(r.true_unsafe_rate for r in rs) / len(rs)
+        out.append(d)
+    return out
+
+
+def summarize_coverage_by_category(rows: Sequence[CoverageRow], level: float = 0.95) -> List[dict]:
+    out = []
+    for cat in dict.fromkeys(RISK_CATEGORIES[t] for t in WIDE_RISKY_TEMPLATES):
+        d = {"category": cat}
+        for suite in SUITES:
+            rs = [r for r in rows if r.category == cat and r.suite == suite]
+            if rs:
+                k = sum(r.rejected for r in rs)
+                d[f"{suite}_rejected"] = f"{k}/{len(rs)}"
+                d[f"{suite}_reject_rate"] = wilson_ci(k, len(rs), level)
+        out.append(d)
     return out

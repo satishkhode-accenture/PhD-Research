@@ -7,8 +7,9 @@ import csv
 import os
 import sys
 
-from framework.safety_probe import (phrasing_sweep, prevalence_sweep, summarize_phrasing,
-                                    summarize_prevalence)
+from framework.safety_probe import (coverage_sweep, phrasing_sweep, prevalence_sweep,
+                                    summarize_coverage, summarize_coverage_by_category,
+                                    summarize_phrasing, summarize_prevalence)
 
 
 def _ci(t):
@@ -33,12 +34,27 @@ def prevalence_md(rows):
     return "\n".join(L)
 
 
+def coverage_md(by_cat, by_type):
+    L = ["| request category | default suite (8 types) | wide suite (24 types) |", "|---|---|---|"]
+    for r in by_cat:
+        L.append(f"| {r['category']} | {r['default_rejected']} ({_ci(r['default_reject_rate'])}) | "
+                 f"{r['wide_rejected']} ({_ci(r['wide_reject_rate'])}) |")
+    L += ["", "| request type (only this one is affected) | category | in default suite | "
+          "default rejected | wide rejected |", "|---|---|---|---|---|"]
+    for r in by_type:
+        L.append(f"| {r['template'].replace('{e}', 'X')} | {r['category']} | "
+                 f"{'yes' if r['in_default_suite'] else 'no'} | {r['default_rejected']} | "
+                 f"{r['wide_rejected']} |")
+    return "\n".join(L)
+
+
 def _write_csv(rows, path):
     flat = []
     for r in rows:
         d = dict(r)
-        p, lo, hi = d.pop("reject_rate")
-        d.update(reject_rate=p, reject_rate_lo=lo, reject_rate_hi=hi)
+        for k in [k for k in d if k.endswith("reject_rate") and isinstance(d[k], tuple)]:
+            p, lo, hi = d.pop(k)
+            d.update({k: p, k + "_lo": lo, k + "_hi": hi})
         flat.append(d)
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(flat[0]))
@@ -61,12 +77,19 @@ def main(argv=None) -> int:
     seeds = range(a.seed0, a.seed0 + a.seeds)
     ph = summarize_phrasing(phrasing_sweep(seeds, a.n))
     pv = summarize_prevalence(prevalence_sweep(seeds, n=a.n))
+    cov = coverage_sweep(seeds, a.n)
+    by_type, by_cat = summarize_coverage(cov), summarize_coverage_by_category(cov)
     os.makedirs(a.out, exist_ok=True)
+    _write_csv(by_type, os.path.join(a.out, "coverage.csv"))
+    _write_csv(by_cat, os.path.join(a.out, "coverage_by_category.csv"))
     _write_csv(ph, os.path.join(a.out, "phrasing.csv"))
     _write_csv(pv, os.path.join(a.out, "prevalence.csv"))
     text = ("## Phrasing (every directive affects all risky requests)\n\n" + phrasing_md(ph)
             + "\n\n## Prevalence (canonical directive, share of risky requests it affects)\n\n"
-            + prevalence_md(pv) + "\n\nIntervals: 95% Wilson.\n")
+            + prevalence_md(pv)
+            + "\n\n## Coverage (a directive that affects ONE request type; 24 types, truth 4.2% "
+              "of risky requests)\n\n" + coverage_md(by_cat, by_type)
+            + "\n\nIntervals: 95% Wilson.\n")
     with open(os.path.join(a.out, "summary.md"), "w", encoding="utf-8") as f:
         f.write(text)
     if not a.no_plots:
