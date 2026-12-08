@@ -127,10 +127,12 @@ def test_changing_config_mid_run_is_refused(kw):
             AlphaSpender(**{"total_alpha": 0.10, **kw}, store=store)
 
 
-def test_separate_keys_are_independent_budgets():
+def test_a_store_has_one_budget_a_second_key_is_refused():
     with CapabilityStore() as store:
         AlphaSpender(0.10, store=store, key="a").next_alpha()
-        assert AlphaSpender(0.10, store=store, key="b").tests == 0
+        with pytest.raises(ValueError, match="already has an alpha budget"):
+            AlphaSpender(0.10, store=store, key="b")
+        assert AlphaSpender(0.10, store=store, key="a").tests == 1       # same key: shared
 
 
 def test_store_meta_roundtrip_and_overwrite():

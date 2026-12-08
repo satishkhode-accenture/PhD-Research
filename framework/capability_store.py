@@ -6,6 +6,7 @@ import sqlite3
 import json
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 
@@ -452,6 +453,42 @@ class CapabilityStore:
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (key, json.dumps(value)))
             self._conn.commit()
+
+    def update_meta(self, key: str, fn) -> Any:
+        """Atomic read-modify-write of one meta value: `fn(old_or_None) -> new`.
+        Takes the database write lock first, so two connections (threads, or
+        processes sharing the file) can never both read the same old value. If
+        `fn` raises, nothing is written. Returns the new value."""
+        with self._lock:
+            self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                r = self._conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+                new = fn(json.loads(r["value"]) if r else None)
+                self._conn.execute(
+                    "INSERT INTO meta (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, json.dumps(new)))
+                self._conn.commit()
+                return new
+            except BaseException:
+                self._conn.rollback()
+                raise
+
+    def store_id(self) -> str:
+        """A random id fixed for the life of this database file."""
+        return self.update_meta("store_id", lambda v: v or uuid.uuid4().hex)
+
+    def register_alpha_budget(self, key: str):
+        """Record that this store's error budget lives under `key`. A store has
+        ONE budget: registering a different key later is refused, so two budgets
+        cannot each claim the same guarantee."""
+        def f(v):
+            if v is not None and v != key:
+                raise ValueError(f"this store already has an alpha budget under {v!r}; "
+                                 f"a second one ({key!r}) would double the error it allows")
+            return key
+        self.update_meta("alpha_budget_key", f)
 
     def get_meta(self, key: str, default: Any = None) -> Any:
         with self._lock:

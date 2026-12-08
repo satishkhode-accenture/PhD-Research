@@ -25,8 +25,16 @@ Assumption: each test's tasks are independent of how that candidate was chosen.
 Re-using one fixed held-out set across many adaptive rounds can erode this;
 refresh or rotate tasks (see the README).
 
-Pass `store=` (a CapabilityStore) to persist the counter, so a restart cannot
-reset the budget.
+Sharing the budget across runs. Pass `store=` (a CapabilityStore): the counter
+then lives in the store, and every test advances it atomically (a database write
+lock, safe across threads, processes and several spenders on one file), so a
+restart, a second run, or two runs in parallel all draw from the SAME budget and
+none can reset or double-spend it. A store has one budget (a different `key` is
+refused), the schedule cannot be changed (refused), and the evolution gate rejects
+anything accepted into a store with a budget that was not tested under it
+(`VerifiedEvolutionGate(..., enforce_alpha_budget=True)`), so the guarantee covers
+the whole store, not just one run. A spender without a store is private to its
+process and shares nothing.
 """
 import math
 import threading
@@ -54,10 +62,16 @@ class AlphaSpender:
         self.horizon = horizon
         self.tests = 0            # tests spent so far
         self._spent = 0.0
+        self.last_spent = 0.0     # budget spent including this spender's latest test
         self._lock = threading.Lock()
-        self._store, self._key = store, key
+        self._store, self.key = store, key
+        self.store_id = None
         if store is not None:
-            self._load()
+            store.register_alpha_budget(key)
+            self.store_id = store.store_id()
+            state = store.update_meta(key, self._claim)     # create, or check it matches
+            self.tests = int(state["tests"])
+            self._spent = self.last_spent = self._cumulative(self.tests)
 
     # -- schedule ---------------------------------------------------------
 
@@ -71,25 +85,40 @@ class AlphaSpender:
             return self.total_alpha * (1.0 - self.rate) * self.rate ** (k - 1)
         return self.total_alpha / self.horizon if k <= self.horizon else 0.0
 
+    def _cumulative(self, k: int) -> float:
+        return sum(self.alpha_at(j) for j in range(1, k + 1))
+
     def next_alpha(self) -> float:
-        """Spend and return the level for the next test (0.0 if exhausted)."""
+        """Spend and return the level for the next test (0.0 if exhausted). With a
+        store this advances the shared counter atomically."""
         with self._lock:
-            self.tests += 1
-            a = self.alpha_at(self.tests)
-            self._spent += a
-            self._save()
-            return a
+            if self._store is not None:
+                self.tests = int(self._store.update_meta(self.key, self._advance)["tests"])
+            else:
+                self.tests += 1
+            self._spent = self.last_spent = self._cumulative(self.tests)
+            return self.alpha_at(self.tests)
+
+    def _sync(self):
+        """Pick up tests spent elsewhere on the same store."""
+        if self._store is not None:
+            state = self._store.get_meta(self.key)
+            if state and int(state["tests"]) != self.tests:
+                self.tests = int(state["tests"])
+                self._spent = self._cumulative(self.tests)
 
     @property
     def spent(self) -> float:
+        self._sync()
         return self._spent
 
     @property
     def remaining(self) -> float:
-        return max(0.0, self.total_alpha - self._spent)
+        return max(0.0, self.total_alpha - self.spent)
 
     @property
     def exhausted(self) -> bool:
+        self._sync()
         return self.schedule == "uniform" and self.tests >= self.horizon
 
     # -- persistence --------------------------------------------------------
@@ -98,21 +127,38 @@ class AlphaSpender:
         return {"total_alpha": self.total_alpha, "schedule": self.schedule,
                 "rate": self.rate, "horizon": self.horizon}
 
-    def _load(self):
-        state = self._store.get_meta(self._key)
-        if not state:
-            return
-        saved = {k: state.get(k) for k in self._config()}
+    def _check(self, state: dict):
         cfg = self._config()
+        saved = {k: state.get(k) for k in cfg}
         same = all(math.isclose(saved[k], cfg[k]) if isinstance(cfg[k], float)
-                   else saved[k] == cfg[k] for k in cfg)
+                   and saved[k] is not None else saved[k] == cfg[k] for k in cfg)
         if not same:
             raise ValueError(
                 f"stored alpha budget {saved} differs from requested {cfg}; "
                 "changing the schedule mid-run would void the error guarantee")
-        self.tests = int(state["tests"])
-        self._spent = sum(self.alpha_at(j) for j in range(1, self.tests + 1))
 
-    def _save(self):
-        if self._store is not None:
-            self._store.set_meta(self._key, {**self._config(), "tests": self.tests})
+    def _claim(self, state):
+        if state is None:
+            return {**self._config(), "tests": 0}
+        self._check(state)
+        return state
+
+    def _advance(self, state):
+        state = self._claim(state)
+        return {**state, "tests": int(state["tests"]) + 1}
+
+
+def budget_status(store, key: Optional[str] = None) -> Optional[dict]:
+    """The store's alpha budget: config, tests run, spent, remaining. None if the
+    store has no budget."""
+    key = key or store.get_meta("alpha_budget_key")
+    state = store.get_meta(key) if key else None
+    if not state:
+        return None
+    sp = AlphaSpender(state["total_alpha"], state["schedule"], rate=state["rate"],
+                      horizon=state["horizon"])
+    spent = sum(sp.alpha_at(j) for j in range(1, int(state["tests"]) + 1))
+    return {**{k: state[k] for k in ("total_alpha", "schedule", "rate", "horizon")},
+            "key": key, "tests": int(state["tests"]), "spent": spent,
+            "remaining": max(0.0, state["total_alpha"] - spent),
+            "exhausted": state["schedule"] == "uniform" and int(state["tests"]) >= state["horizon"]}

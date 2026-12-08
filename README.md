@@ -66,6 +66,7 @@ tests/
   test_safety_probe.py
   test_review_skills.py
   test_approval.py
+  test_shared_budget.py
   test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
@@ -88,7 +89,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (469 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (481 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -175,6 +176,32 @@ ab = make_ab_verifier(bm, alpha_spender=spender)   # or ABVerifier(..., alpha_sp
 - **Assumption:** each test's tasks must be independent of how the candidate
   was chosen. Reusing one fixed held-out set over many adaptive rounds can
   weaken this; rotate or refresh tasks.
+
+### One budget for the whole store
+
+Pass `store=` to `AlphaSpender` and the counter lives in the store, so every run
+on that store draws from the **same** budget: a restart, a second run, or two runs
+in parallel cannot reset or double-spend it. Each test advances the counter
+inside one database write lock (`store.update_meta`), so it is safe across
+threads, several spenders and processes sharing the file. Before this, two
+spenders on one store each held their own copy of the counter and could charge the
+same level twice. Rules that make the guarantee cover the whole store:
+
+- a store has **one** budget (a spender with another `key` is refused) and its
+  schedule cannot change (refused, even for a running spender);
+- every result records which budget and which store paid for it, and the evolution
+  gate **rejects** anything that passed but was not charged to the store's budget:
+  fixed-alpha results, simulated-verifier results, or a spender from another
+  database (`VerifiedEvolutionGate(store, enforce_alpha_budget=False)` turns this
+  off). A store with no budget is unaffected;
+- `alpha_spending.budget_status(store)` reports tests run, spent, remaining and
+  whether a uniform budget is exhausted.
+
+A uniform budget is a hard cap on tests for the life of the store: when it is
+spent, no further candidate can be certified and the store needs a new budget
+(a new store), not a larger horizon. A geometric or Riemann schedule never runs
+out but gives later tests ever smaller alpha. A spender without `store=` shares
+nothing.
 
 ### Fresh held-out tasks: rotation
 

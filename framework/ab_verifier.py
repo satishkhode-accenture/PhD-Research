@@ -76,6 +76,8 @@ class ABVerificationResult(VerificationResult):
     alpha_budget_spent: float = 0.0   # run-wide total spent so far (spender only)
     heldout_round: int = -1           # rotation round used (-1: static held-out set)
     heldout_reused: bool = False      # True if that round reused earlier tasks
+    budget_key: Optional[str] = None       # alpha budget this test was charged to ...
+    budget_store_id: Optional[str] = None  # ... and the store that budget lives in
 
 
 def confidence_radius(samples: Sequence[float], value_range: float,
@@ -189,9 +191,13 @@ class ABVerifier:
             # Baseline (A) is identical for every candidate: run it once per call.
             base = {name: [self._evaluate(t, base_caps, f"baseline/{name}") for t in suite]
                     for name, suite in suites.items()}
-        return [self._verify_one(c, base_caps, base, a, spent, suites, meta) if a > 0
-                else self._exhausted(c, spent)
-                for c, (a, spent) in zip(candidates, spends)]
+        out = [self._verify_one(c, base_caps, base, a, spent, suites, meta) if a > 0
+               else self._exhausted(c, spent)
+               for c, (a, spent) in zip(candidates, spends)]
+        if spender is not None and spender.store_id is not None:
+            for r in out:                      # who paid for this test (the gate checks)
+                r.budget_key, r.budget_store_id = spender.key, spender.store_id
+        return out
 
     # -- internals ------------------------------------------------------------
 
@@ -200,7 +206,7 @@ class ABVerifier:
         if self.alpha_spender is None:
             return self.alpha, 0.0
         a = self.alpha_spender.next_alpha()
-        return a, self.alpha_spender.spent
+        return a, self.alpha_spender.last_spent
 
     def _exhausted(self, cand: CandidateCapability, spent: float) -> ABVerificationResult:
         """Budget used up: nothing can be certified, and no tasks are run."""

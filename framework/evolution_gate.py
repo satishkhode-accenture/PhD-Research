@@ -32,16 +32,27 @@ class GateDecision:
 
 
 class VerifiedEvolutionGate:
-    def __init__(self, store: CapabilityStore, skill_approval: str = "human"):
+    def __init__(self, store: CapabilityStore, skill_approval: str = "human",
+                 enforce_alpha_budget: bool = True):
         if skill_approval not in ("human", "auto"):
             raise ValueError(f"skill_approval must be 'human' or 'auto', got {skill_approval!r}")
         self._store = store
         self._skill_approval = skill_approval
+        self._enforce_budget = enforce_alpha_budget
 
     def apply(self, verifications: List[VerificationResult]) -> List[GateDecision]:
         decisions = []
+        # A store with an alpha budget only accepts what was tested under it.
+        guard = self._store.get_meta("alpha_budget_key") if self._enforce_budget else None
+        sid = self._store.store_id() if guard is not None else None
         for vr in verifications:
-            if vr.passed:
+            why = vr.reason
+            budget_ok = (guard is None or (getattr(vr, "budget_key", None) == guard
+                                           and getattr(vr, "budget_store_id", None) == sid))
+            if vr.passed and not budget_ok:
+                why = ("rejected: this store has an alpha budget and the test was not charged "
+                       f"to it (it would void the error guarantee); {vr.reason}")
+            if vr.passed and budget_ok:
                 cand = vr.candidate
                 is_skill = cand.destination == "skill"
                 auto = is_skill and self._skill_approval == "auto"
@@ -90,12 +101,12 @@ class VerifiedEvolutionGate:
                     ucb_f=vr.ucb_f,
                     ucb_r=vr.ucb_r,
                     ucb_c=vr.ucb_c,
-                    reason=vr.reason
+                    reason=why
                 )
                 decisions.append(GateDecision(
                     verification=vr,
                     decision="REJECT",
                     capability_id=None,
-                    reason=vr.reason
+                    reason=why
                 ))
         return decisions
