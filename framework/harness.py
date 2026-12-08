@@ -45,6 +45,8 @@ class AgentHarness:
                  test result, or LLM judge). If it raises or returns an
                  invalid value, `default_reward` is used and a warning logged.
       default_reward: reward used when no reward_fn is given (default 0.75).
+      skill_approval: "human" (default) stores accepted skills pending until a
+                 named person approves them; "auto" approves them immediately.
     """
 
     def __init__(
@@ -58,6 +60,7 @@ class AgentHarness:
         reward_fn: Callable = None,
         default_reward: float = 0.75,
         verifier=None,
+        skill_approval: str = "human",
     ):
         if not self._valid_reward(default_reward):
             raise ValueError(f"default_reward must be in [0, 1], got {default_reward!r}")
@@ -75,7 +78,7 @@ class AgentHarness:
         # Any object with .verify(candidates) -> List[VerificationResult]; pass an
         # ABVerifier for measured bounds instead of the simulated ones.
         self.verifier = verifier or CandidateCapabilityVerifier()
-        self.gate = VerifiedEvolutionGate(self._store)
+        self.gate = VerifiedEvolutionGate(self._store, skill_approval)
 
         self._agent_fn = agent_fn or self._default_agent_fn
 
@@ -88,7 +91,7 @@ class AgentHarness:
 
     def step(self, task: str) -> Experience:
         """Run one agent step: query agent, collect experience."""
-        caps = self._store.get_capabilities()
+        caps = self._store.get_active_capabilities()   # no unapproved skills
         action, outcome, reward = self._agent_fn(task, caps)
         exp = self.collector.collect(task, action, outcome, reward)
         self._log(f"  [Collector] task={task!r} reward={reward:.2f}")

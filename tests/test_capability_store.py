@@ -182,3 +182,82 @@ def test_close_prevents_further_use():
     s.close()
     with pytest.raises(Exception):
         s.summary()
+
+
+# -- human review of skills --------------------------------------------------------
+
+from framework.capability_store import StaleReview
+
+
+def _pending_skill(store, content="do the thing"):
+    cid = store.store_capability("skill", content, [], 0.8, 0.5,
+                                 metadata={"approval_status": "pending"})
+    return cid
+
+
+def test_review_approve_records_an_audit_trail(store):
+    cid = _pending_skill(store)
+    cap = store.review_capability(cid, True, " dana ", note="looks right", expected_version=1)
+    assert cap["approved"] and cap["metadata"]["approval_status"] == "approved"
+    h = cap["metadata"]["approval_history"][-1]
+    assert (h["action"], h["reviewer"], h["note"], h["version"]) == ("approve", "dana", "looks right", 1)
+
+
+def test_review_reject_hides_it_from_the_queue(store):
+    cid = _pending_skill(store)
+    assert [c["id"] for c in store.get_pending_skills()] == [cid]
+    cap = store.review_capability(cid, False, "dana", note="too broad")
+    assert not cap["approved"] and cap["metadata"]["approval_status"] == "rejected"
+    assert store.get_pending_skills() == []
+    assert store.get_active_capabilities() == []
+
+
+def test_rejecting_an_approved_skill_revokes_it(store):
+    cid = _pending_skill(store)
+    store.review_capability(cid, True, "dana")
+    store.review_capability(cid, False, "eli", note="regressed")
+    assert not store.get_capability(cid)["approved"]
+    assert len(store.get_capability(cid)["metadata"]["approval_history"]) == 2
+
+
+def test_review_needs_a_named_reviewer_and_a_skill(store):
+    cid = _pending_skill(store)
+    for bad in ("", "   ", None):
+        with pytest.raises(ValueError, match="named reviewer"):
+            store.review_capability(cid, True, bad)
+    mem = _cap(store, "memory")
+    with pytest.raises(ValueError, match="only skills"):
+        store.review_capability(mem, True, "dana")
+    with pytest.raises(KeyError):
+        store.review_capability(999, True, "dana")
+    assert not store.get_capability(cid)["approved"]
+
+
+def test_review_of_a_changed_skill_is_refused(store):
+    cid = _pending_skill(store)
+    store.update_capability(cid, content="do something else entirely")    # version 2
+    with pytest.raises(StaleReview, match="version 2"):
+        store.review_capability(cid, True, "dana", expected_version=1)
+    assert not store.get_capability(cid)["approved"]
+    store.review_capability(cid, True, "dana", expected_version=2)
+    assert store.get_capability(cid)["approved"]
+
+
+def test_editing_an_approved_skill_sends_it_back_to_the_queue(store):
+    cid = _pending_skill(store)
+    store.review_capability(cid, True, "dana")
+    store.update_capability(cid, content="changed")
+    cap = store.get_capability(cid)
+    assert not cap["approved"] and cap["metadata"]["approval_status"] == "pending"
+    assert [c["id"] for c in store.get_pending_skills()] == [cid]
+    assert cap["metadata"]["approval_history"][0]["reviewer"] == "dana"   # history kept
+
+
+def test_active_capabilities_filter(store):
+    mem = _cap(store, "memory")
+    know = _cap(store, "knowledge")
+    sk = _pending_skill(store)
+    assert {c["id"] for c in store.get_active_capabilities()} == {mem, know}
+    assert [c["id"] for c in store.get_active_capabilities("skill")] == []
+    store.review_capability(sk, True, "dana")
+    assert [c["id"] for c in store.get_active_capabilities("skill")] == [sk]

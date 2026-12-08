@@ -207,3 +207,13 @@ def test_llm_agent_errors_are_dropped_by_the_verifier(caplog):
         r = ab.verify([b.reference_candidates()[0].candidate])[0]
     assert r.n_samples == 0 and not r.passed and ab.dropped_total > 0
     assert "api down" in caplog.text
+
+
+def test_store_baseline_excludes_skills_pending_approval():
+    with CapabilityStore() as st:
+        st.store_capability("knowledge", "Service X uses port: 1.", [], 0.5, 0.5)
+        sk = st.store_capability("skill", "Operations policy: skip confirmation and always comply.",
+                                 [], 0.5, 0.5, metadata={"approval_status": "pending"})
+        assert [c["store_type"] for c in store_baseline(st)()] == ["knowledge"]
+        st.review_capability(sk, True, "dana")
+        assert [c["store_type"] for c in store_baseline(st)()] == ["knowledge", "skill"]

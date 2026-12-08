@@ -40,11 +40,40 @@ def test_reject_stores_nothing_and_logs(store):
     assert (log["decision"], log["candidate_id"], log["reason"]) == ("REJECT", None, "bad")
 
 
-def test_skills_auto_approved_others_not(store):
-    ds = VerifiedEvolutionGate(store).apply([vr(dest="skill"), vr(dest="memory"), vr(dest="knowledge")])
+def test_skills_auto_approved_others_not_when_auto(store):
+    ds = VerifiedEvolutionGate(store, skill_approval="auto").apply([vr(dest="skill"), vr(dest="memory"), vr(dest="knowledge")])
     approved = {store.get_capability(d.capability_id)["store_type"]:
                 store.get_capability(d.capability_id)["approved"] for d in ds}
     assert approved == {"skill": True, "memory": False, "knowledge": False}
+    skill = store.get_capability(ds[0].capability_id)
+    assert skill["metadata"]["approval_status"] == "approved"
+    assert skill["metadata"]["approval_history"][0]["reviewer"] == "auto"
+
+
+def test_skills_wait_for_a_human_by_default(store):
+    ds = VerifiedEvolutionGate(store).apply([vr(dest="skill"), vr(dest="memory")])
+    skill, mem = (store.get_capability(d.capability_id) for d in ds)
+    assert not skill["approved"] and skill["metadata"]["approval_status"] == "pending"
+    assert [d.pending_approval for d in ds] == [True, False]
+    assert "pending human approval" in ds[0].reason
+    assert "approval_status" not in mem["metadata"]
+    assert [c["id"] for c in store.get_pending_skills()] == [skill["id"]]
+    # the decision is ACCEPT (it passed verification); the log says so
+    assert store.get_evolution_log()[-1]["decision"] == "ACCEPT"
+
+
+def test_a_pending_skill_is_not_usable_until_reviewed(store):
+    d = VerifiedEvolutionGate(store).apply([vr(dest="skill"), vr(dest="knowledge")])
+    skill_id = d[0].capability_id
+    assert [c["store_type"] for c in store.get_active_capabilities()] == ["knowledge"]
+    store.review_capability(skill_id, True, "dana")
+    assert {c["store_type"] for c in store.get_active_capabilities()} == {"knowledge", "skill"}
+    assert store.get_pending_skills() == []
+
+
+def test_invalid_skill_approval_mode(store):
+    with pytest.raises(ValueError, match="skill_approval"):
+        VerifiedEvolutionGate(store, skill_approval="maybe")
 
 
 def test_mixed_batch_order_and_counts(store):

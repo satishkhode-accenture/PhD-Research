@@ -333,9 +333,10 @@ def make_run_fn(agent: Optional[Callable] = None) -> Callable:
 
 def store_baseline(store) -> Callable[[], List[Dict]]:
     """baseline_caps callable for a CapabilityStore, oldest first (the agent
-    treats later capabilities as overriding earlier ones)."""
+    treats later capabilities as overriding earlier ones). Skills awaiting human
+    approval are not part of the baseline."""
     def get() -> List[Dict]:
-        caps = store.get_capabilities()
+        caps = store.get_active_capabilities()
         return sorted(caps, key=lambda c: (c["created_at"], c["id"]))
     return get
 

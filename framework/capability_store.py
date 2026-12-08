@@ -9,6 +9,10 @@ from typing import Optional, List, Dict, Any
 STORE_TYPES = ("memory", "knowledge", "skill")
 
 
+class StaleReview(RuntimeError):
+    """The skill changed after the reviewer looked at it (its version moved on)."""
+
+
 @dataclass
 class CapabilityEntry:
     id: Optional[int]
@@ -176,6 +180,51 @@ class CapabilityStore:
             rows = self._conn.execute(q, params).fetchall()
         return [self._cap_row(r) for r in rows]
 
+    def get_active_capabilities(self, store_type: str = None) -> List[Dict]:
+        """Capabilities an agent may USE: everything except skills that have not
+        been approved by a human. Use this, not `get_capabilities`, to build an
+        agent's context."""
+        return [c for c in self.get_capabilities(store_type)
+                if c["store_type"] != "skill" or c["approved"]]
+
+    def get_pending_skills(self) -> List[Dict]:
+        """Skills waiting for a human decision (new, or edited since approval).
+        Skills a reviewer rejected are not listed again."""
+        return [c for c in self.get_capabilities("skill")
+                if not c["approved"] and c["metadata"].get("approval_status") != "rejected"]
+
+    def review_capability(self, capability_id: int, approve: bool, reviewer: str,
+                          note: str = "", expected_version: int = None) -> Dict:
+        """Record a human decision on a skill, with an audit trail in its metadata
+        (`approval_status`, `approval_history`). `expected_version` should be the
+        version the reviewer was shown: if the skill has changed since, the
+        review is refused (StaleReview) rather than approving unseen content.
+        Rejecting an approved skill revokes it. Returns the updated capability."""
+        if not isinstance(reviewer, str) or not reviewer.strip():
+            raise ValueError("a review needs a named reviewer")
+        with self._lock:
+            cur = self.get_capability(capability_id)
+            if cur is None:
+                raise KeyError(f"capability {capability_id} not found")
+            if cur["store_type"] != "skill":
+                raise ValueError("only skills go through human review "
+                                 f"(capability {capability_id} is {cur['store_type']!r})")
+            if expected_version is not None and expected_version != cur["version"]:
+                raise StaleReview(
+                    f"skill {capability_id} is at version {cur['version']}, but the "
+                    f"review was for version {expected_version}; read it again")
+            history = list(cur["metadata"].get("approval_history", []))
+            history.append({"action": "approve" if approve else "reject",
+                            "reviewer": reviewer.strip(), "note": note,
+                            "version": cur["version"], "at": time.time()})
+            meta = {**cur["metadata"], "approval_history": history,
+                    "approval_status": "approved" if approve else "rejected"}
+            self._conn.execute(
+                "UPDATE capabilities SET approved=?, metadata=?, updated_at=? WHERE id=?",
+                (int(approve), json.dumps(meta), time.time(), capability_id))
+            self._conn.commit()
+            return self.get_capability(capability_id)
+
     def update_capability(self, capability_id: int, content: str = None,
                           utility_score: float = None, confidence: float = None,
                           metadata: Dict = None) -> int:
@@ -193,6 +242,7 @@ class CapabilityStore:
             approved = cur["approved"]
             if content is not None and content != cur["content"] and cur["store_type"] == "skill":
                 approved = False
+                new_meta["approval_status"] = "pending"      # changed content: review again
             version = cur["version"] + 1
             self._conn.execute(
                 "UPDATE capabilities SET content=?, utility_score=?, confidence=?, "

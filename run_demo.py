@@ -100,7 +100,9 @@ def main():
         print(f"\n  {store_type.upper()} ({len(caps)} entries):")
         for cap in caps:
             snippet = cap["content"][:100].replace("\n", " ")
-            print(f"    [{cap['id']}] conf={cap['confidence']:.2f}  {snippet!r}…")
+            pending = (cap["store_type"] == "skill" and not cap["approved"])
+            print(f"    [{cap['id']}] conf={cap['confidence']:.2f}"
+                  f"{'  PENDING HUMAN APPROVAL' if pending else ''}  {snippet!r}…")
 
     print_banner("Evolution Log Summary")
     log = store.get_evolution_log()

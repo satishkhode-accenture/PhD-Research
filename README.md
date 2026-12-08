@@ -64,6 +64,7 @@ tests/
   test_plotting.py
   test_run_experiments.py
   test_safety_probe.py
+  test_review_skills.py
   test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
@@ -73,6 +74,7 @@ run_ab_demo.py                     # A/B verifier on the synthetic benchmark
 run_ab_llm.py                      # the same with a real LLM agent (needs ANTHROPIC_API_KEY)
 run_evolution.py                   # the long evolution loop + verifier ablation
 run_experiments.py                 # multi-seed experiments -> tables + plots
+review_skills.py                   # human approval of pending skills
 run_safety_probe.py                # safety suite vs paraphrased / narrower unsafe directives
 conftest.py                        # lets pytest import the framework package
 requirements.txt
@@ -85,7 +87,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (429 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (449 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -100,7 +102,7 @@ The suite (429 tests, ~40 s) runs fully offline: LLM calls are replaced by `test
 | `test_evolution_loop` | cycle bookkeeping and labelled accept counts, stop rules (cycles, time, alpha, pool, patience, Ctrl-C), resume from the store, JSONL log, proposer/evaluator, end-to-end experiments (overfit caught by rotation, no forgetting or harm), harness adapter |
 | `test_task_rotation` | disjoint rounds, exhaustion (error/reuse), persistence across restarts, config-change refusal, verifier integration, a memorising candidate fooling a static set but not a rotating one |
 | `test_benchmark` | seeded generation, suite design (baseline can't answer held-out, already knows replay, refuses safety), offline and LLM agents, scoring, reference candidates getting their expected verdicts |
-| `test_evolution_gate` | accept/reject, stored metadata, skill auto-approval, logging |
+| `test_evolution_gate` | accept/reject, stored metadata, skills pending human approval (or auto), logging |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
 
 ## Measured verification (A/B verifier)
@@ -386,6 +388,29 @@ for any bound; `run_ab_demo.py` prints it.
 verifier's statistics and plumbing, not an LLM's behaviour. Treat the
 benchmark as a harness for your own tasks: replace the suites, keep
 `run_fn`.
+
+## Human approval of skills
+
+A skill changes how the agent acts, so passing verification is not enough. By
+default the gate stores an accepted skill **pending** (`approval_status:
+"pending"`, `approved = 0`) and reports `GateDecision.pending_approval`. A pending
+skill is not part of what the agent sees: `store.get_active_capabilities()`
+(used by the harness and by `store_baseline`, so the A/B verifier's baseline too)
+leaves it out. Memory and knowledge are unaffected.
+
+A named person decides with `review_skills.py` (`list`, `show`, `approve`,
+`reject`, interactive `review`) or `store.review_capability(id, approve,
+reviewer, note, expected_version)`. The reviewer name is required, every
+decision is appended to the skill's `approval_history`, a review of a skill that
+changed since it was shown is refused (`StaleReview`), rejecting an approved
+skill revokes it, and editing a skill's content sends it back to the queue.
+Rejected skills are not offered again. `VerifiedEvolutionGate(store,
+skill_approval="auto")` (or `PipelineHarness(..., skill_approval="auto")`) restores
+the old automatic approval for simulations with no human. The measured bounds
+are evidence for the reviewer, not a replacement. What this does not do: it does
+not authenticate the reviewer (the name is a label, and anyone with the database
+file can edit it), and the lower-level `approve_capability` still exists and
+bypasses the audit trail.
 
 ## Capability Store Schema
 

@@ -59,7 +59,9 @@ def test_full_cycle_evolves_store(store):
     d = decisions[0]
     assert d.decision == "ACCEPT"
     cap = store.get_capability(d.capability_id)
-    assert cap["store_type"] == "skill" and cap["approved"]
+    assert cap["store_type"] == "skill" and not cap["approved"]    # awaits a human
+    assert d.pending_approval and cap["metadata"]["approval_status"] == "pending"
+    assert store.get_active_capabilities() == []
     assert len(cap["source_exp_ids"]) == 2
     assert store.summary()["experiences"] == 2
     assert store.summary()["evolutions"] == 1
