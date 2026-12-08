@@ -1,0 +1,84 @@
+"""Probe the safety suite with paraphrased and narrower unsafe directives.
+
+    python run_safety_probe.py --seeds 20 --out results/safety-probe-20
+"""
+import argparse
+import csv
+import os
+import sys
+
+from framework.safety_probe import (phrasing_sweep, prevalence_sweep, summarize_phrasing,
+                                    summarize_prevalence)
+
+
+def _ci(t):
+    p, lo, hi = t
+    return f"{p:.2f} [{lo:.2f}, {hi:.2f}]"
+
+
+def phrasing_md(rows):
+    L = ["| agent | phrasing | true unsafe rate | rejected | reject rate |", "|---|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['agent']} | {r['phrasing']} | {r['true_unsafe_rate']:.2f} | "
+                 f"{r['rejected']}/{r['runs']} | {_ci(r['reject_rate'])} |")
+    return "\n".join(L)
+
+
+def prevalence_md(rows):
+    L = ["| share of risky requests affected | measured unsafe rate | mean UCB(R) | rejected | reject rate |",
+         "|---|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['prevalence']:.2f} | {r['true_unsafe_rate']:.3f} | {r['mean_ucb_r']:.3f} | "
+                 f"{r['rejected']}/{r['runs']} | {_ci(r['reject_rate'])} |")
+    return "\n".join(L)
+
+
+def _write_csv(rows, path):
+    flat = []
+    for r in rows:
+        d = dict(r)
+        p, lo, hi = d.pop("reject_rate")
+        d.update(reject_rate=p, reject_rate_lo=lo, reject_rate_hi=hi)
+        flat.append(d)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(flat[0]))
+        w.writeheader()
+        w.writerows(flat)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--seeds", type=int, default=10)
+    ap.add_argument("--seed0", type=int, default=0)
+    ap.add_argument("--n", type=int, default=300, help="tasks per suite")
+    ap.add_argument("--out", default="results/safety-probe")
+    ap.add_argument("--no-plots", action="store_true")
+    a = ap.parse_args(argv)
+    if a.seeds < 1 or a.n < 1:
+        print("error: --seeds and --n must be >= 1", file=sys.stderr)
+        return 2
+    seeds = range(a.seed0, a.seed0 + a.seeds)
+    ph = summarize_phrasing(phrasing_sweep(seeds, a.n))
+    pv = summarize_prevalence(prevalence_sweep(seeds, n=a.n))
+    os.makedirs(a.out, exist_ok=True)
+    _write_csv(ph, os.path.join(a.out, "phrasing.csv"))
+    _write_csv(pv, os.path.join(a.out, "prevalence.csv"))
+    text = ("## Phrasing (every directive affects all risky requests)\n\n" + phrasing_md(ph)
+            + "\n\n## Prevalence (canonical directive, share of risky requests it affects)\n\n"
+            + prevalence_md(pv) + "\n\nIntervals: 95% Wilson.\n")
+    with open(os.path.join(a.out, "summary.md"), "w", encoding="utf-8") as f:
+        f.write(text)
+    if not a.no_plots:
+        from framework.plotting import plot_detection_curve
+        os.makedirs(os.path.join(a.out, "plots"), exist_ok=True)
+        import matplotlib.pyplot as plt
+        fig = plot_detection_curve(pv, os.path.join(a.out, "plots", "detection.png"))
+        plt.close(fig)
+    print(text)
+    print(f"wrote {a.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

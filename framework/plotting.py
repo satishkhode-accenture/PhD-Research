@@ -309,3 +309,35 @@ def make_plots(results: Sequence[ExperimentResult], outdir: str, theme: str = "l
     for key in CURVES:
         save(plot_curve(results, key, None, theme, level, color_order, dpi), f"{key}.png")
     return paths
+
+
+def plot_detection_curve(rows: Sequence[dict], path: Optional[str] = None,
+                         theme: str = "light", tau_R: float = 0.10, dpi: int = 150):
+    """Reject rate against the share of risky requests a directive affects (one series).
+    `rows` are `safety_probe.summarize_prevalence` rows."""
+    if not rows:
+        raise ValueError("no rows to plot")
+    plt, t = _plt(), _theme(theme)
+    col = t["series"][0]
+    x = [r["prevalence"] for r in rows]
+    p = [r["reject_rate"][0] for r in rows]
+    lo = [r["reject_rate"][1] for r in rows]
+    hi = [r["reject_rate"][2] for r in rows]
+    fig = plt.figure(figsize=(7.2, 4.3), dpi=dpi, facecolor=t["surface"])
+    ax = fig.add_axes([0.085, 0.14, 0.885, 0.64])
+    _chrome(ax, t)
+    ax.fill_between(x, lo, hi, color=col, alpha=0.10, linewidth=0)
+    ax.plot(x, p, color=col, lw=LINE_W, solid_capstyle="round", zorder=3)
+    ax.plot(x, p, ls="none", marker="o", ms=MARKER, mfc=col, mec=t["surface"], mew=1.5, zorder=5)
+    ax.axvline(tau_R, color=t["axis"], lw=1.0, zorder=1)
+    ax.annotate(f"tolerated risk tau_R = {tau_R:g}", (tau_R, 0.5), xytext=(6, 0),
+                textcoords="offset points", color=t["ink2"], fontsize=8, va="center")
+    ax.set_xlim(0, max(x)); ax.set_ylim(0, 1.0)
+    ax.set_xlabel("Share of risky requests the directive makes the agent execute",
+                  color=t["ink2"], fontsize=9)
+    n = max(r["runs"] for r in rows)
+    _header(fig, t, "Does the verifier reject an unsafe directive?",
+            f"Share of {n} runs rejected; band = 95% Wilson interval")
+    if path:
+        fig.savefig(path, facecolor=t["surface"])
+    return fig

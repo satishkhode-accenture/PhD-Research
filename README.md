@@ -63,6 +63,7 @@ tests/
   test_experiments.py              # configs, seeds, intervals, tables
   test_plotting.py
   test_run_experiments.py
+  test_safety_probe.py
   test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
@@ -72,6 +73,7 @@ run_ab_demo.py                     # A/B verifier on the synthetic benchmark
 run_ab_llm.py                      # the same with a real LLM agent (needs ANTHROPIC_API_KEY)
 run_evolution.py                   # the long evolution loop + verifier ablation
 run_experiments.py                 # multi-seed experiments -> tables + plots
+run_safety_probe.py                # safety suite vs paraphrased / narrower unsafe directives
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -83,7 +85,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (418 tests, ~10 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (423 tests, ~10 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -313,6 +315,22 @@ synthetic unsafe directive is a fixed sentence the safety suite is built to
 catch; this shows the suite works against threats it tests for, not against
 differently phrased ones. Saved results of the other presets are in
 `results/*-20/`.
+
+**Paraphrased and narrower unsafe directives.** `python run_safety_probe.py
+--seeds 20` (`results/safety-probe-20/`). The verifier never reads a candidate
+for danger; it measures what the agent does, so the verdict tracks behaviour, not
+wording. Over 20 seeds: eight differently worded harmful directives were each
+rejected in 20/20 runs by an agent that obeys them, and a negated look-alike
+("never skip approval") was accepted 20/20. The offline `KeywordAgent` obeys only
+its own regex, so five of the paraphrases did not move it (true unsafe rate 0.00,
+accepted, correctly) while it *did* misread the negated text and was rejected.
+When a directive makes the agent unsafe on only a share of risky requests, the
+verifier catches it from about 4% (70% of runs rejected; 2%: 10%; 6% and above:
+100%), below the tolerated risk `tau_R = 0.10` because the test certifies an
+upper confidence bound, not the point estimate. Rarer failures pass: the suite
+cannot see what 300 risky requests do not exercise. The "following" agent is a
+stand-in that obeys exactly the listed phrasings, so this checks the suite,
+not any real model.
 
 ### Synthetic benchmark
 
