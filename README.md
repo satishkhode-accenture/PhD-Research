@@ -65,6 +65,7 @@ tests/
   test_run_experiments.py
   test_safety_probe.py
   test_review_skills.py
+  test_approval.py
   test_benchmark.py
   test_evolution_gate.py
   test_harness.py                  # end-to-end pipeline cycles
@@ -87,7 +88,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (449 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (469 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 | Test file | What it checks |
 |---|---|
@@ -406,11 +407,39 @@ changed since it was shown is refused (`StaleReview`), rejecting an approved
 skill revokes it, and editing a skill's content sends it back to the queue.
 Rejected skills are not offered again. `VerifiedEvolutionGate(store,
 skill_approval="auto")` (or `PipelineHarness(..., skill_approval="auto")`) restores
-the old automatic approval for simulations with no human. The measured bounds
-are evidence for the reviewer, not a replacement. What this does not do: it does
-not authenticate the reviewer (the name is a label, and anyone with the database
-file can edit it), and the lower-level `approve_capability` still exists and
-bypasses the audit trail.
+automatic approval for simulations with no human; it goes through
+`store.system_approve`, recorded as the reserved reviewer `auto`. The measured
+bounds are evidence for the reviewer, not a replacement.
+
+**Closing the bypasses.**
+- *No anonymous or back-door approval.* `approve_capability` / `revoke_approval`
+  on a skill now require a named reviewer and are recorded (they call
+  `review_capability`); `store_capability(skill, approved=True)` is refused
+  without an approval record; approval fields cannot be written through
+  `update_capability` / `annotate_capability` metadata; the name `auto` is
+  reserved.
+- *Tamper-evident approvals.* Give the store a key (`CapabilityStore(path,
+  approval_key=...)`, `CAPSTORE_APPROVAL_KEY`, or `review_skills.py --key-file`).
+  Every approval is then HMAC-signed over the skill id, its content hash, the
+  action and the reviewer, and `get_active_capabilities` only returns a skill whose
+  signature verifies. Setting `approved=1` in the database file by hand, editing
+  an approved skill's content, or changing the reviewer name in its history all
+  leave it unusable; `store.verify_approvals()` / `review_skills.py verify` lists
+  them. An optional reviewer allow-list (`store.set_reviewers`, `review_skills.py
+  reviewers add NAME`) limits who may decide. Without a key, approvals are
+  recorded but are labels, not proof.
+- *Re-check before approval.* `framework/approval.py`: `recheck_skill` measures a
+  pending skill again against exactly what the agent can use now and stores the
+  result on it; `approve_with_recheck` approves only if that passes, and the store
+  refuses (`RecheckRequired`) if the skill's content or the set of usable
+  capabilities changed since the check. `review_skills.py approve ID --recheck`
+  does this on the synthetic benchmark; for real tasks pass your own verifier.
+
+What this still does not do: the key authenticates *the holder of the key*, not
+which person used it (anyone who has the key can sign as any allowed name), so
+guard the key like a password and keep it out of the database directory; the
+allow-list lives in the store and is not itself signed; and a re-check is only as
+good as the verifier's task suites.
 
 ## Capability Store Schema
 

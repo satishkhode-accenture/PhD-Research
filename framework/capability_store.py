@@ -1,4 +1,7 @@
 """Capability Store: SQLite-backed Memory, Knowledge, and Skills storage."""
+import hashlib
+import hmac
+import os
 import sqlite3
 import json
 import threading
@@ -7,6 +10,17 @@ from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 
 STORE_TYPES = ("memory", "knowledge", "skill")
+
+
+AUTO_REVIEWER = "auto"            # reserved: approvals made by the pipeline itself
+
+
+class RecheckRequired(ValueError):
+    """Approval needs a passing, current re-check of the skill."""
+
+
+class ReviewerNotAllowed(ValueError):
+    """The reviewer is not on the store's allow-list."""
 
 
 class StaleReview(RuntimeError):
@@ -31,7 +45,11 @@ class CapabilityEntry:
 class CapabilityStore:
     """Persistent store for Memory, Knowledge, and Skills."""
 
-    def __init__(self, db_path: str = ":memory:"):
+    def __init__(self, db_path: str = ":memory:", approval_key=None):
+        """`approval_key` (bytes or str; default: env CAPSTORE_APPROVAL_KEY) makes
+        skill approvals tamper-evident - see "Human review of skills" below."""
+        key = approval_key if approval_key is not None else os.environ.get("CAPSTORE_APPROVAL_KEY")
+        self._key = key.encode("utf-8") if isinstance(key, str) else (key or None)
         self.db_path = db_path
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -144,6 +162,9 @@ class CapabilityStore:
                          confidence: float, metadata: Dict = None,
                          approved: bool = False) -> int:
         self._check_type(store_type)
+        if store_type == "skill" and approved and not (metadata or {}).get("approval_history"):
+            raise ValueError("an approved skill needs an approval record: store it pending "
+                             "and use review_capability (or system_approve)")
         now = time.time()
         with self._lock:
             cur = self._conn.execute(
@@ -184,8 +205,7 @@ class CapabilityStore:
         """Capabilities an agent may USE: everything except skills that have not
         been approved by a human. Use this, not `get_capabilities`, to build an
         agent's context."""
-        return [c for c in self.get_capabilities(store_type)
-                if c["store_type"] != "skill" or c["approved"]]
+        return [c for c in self.get_capabilities(store_type) if self._valid_approval(c)]
 
     def get_pending_skills(self) -> List[Dict]:
         """Skills waiting for a human decision (new, or edited since approval).
@@ -193,15 +213,118 @@ class CapabilityStore:
         return [c for c in self.get_capabilities("skill")
                 if not c["approved"] and c["metadata"].get("approval_status") != "rejected"]
 
+    # -- Human review of skills ---------------------------------------------------
+    #
+    # A skill is USABLE only if approved. With an approval key (constructor argument
+    # or CAPSTORE_APPROVAL_KEY) every approval is HMAC-signed over the skill id,
+    # its content hash, the action and the reviewer, and a skill whose approval
+    # does not verify is not usable: flipping `approved` in the database file
+    # without the key does nothing. Without a key, approvals are recorded but are
+    # labels, not proof.
+
+    @staticmethod
+    def _sha(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def _sign(self, capability_id: int, content: str, action: str, reviewer: str) -> str:
+        msg = f"{capability_id}|{self._sha(content)}|{action}|{reviewer}".encode("utf-8")
+        return hmac.new(self._key, msg, hashlib.sha256).hexdigest()
+
+    def _valid_approval(self, cap: Dict, strict: bool = False) -> bool:
+        """True if this capability may be used. Non-skills always may. A skill
+        needs approved=1 and, when a key is set (or `strict`), an approval record
+        for its current content, signed if there is a key."""
+        if cap["store_type"] != "skill":
+            return True
+        if not cap["approved"]:
+            return False
+        if self._key is None and not strict:
+            return True
+        hist = cap["metadata"].get("approval_history") or []
+        if not hist or hist[-1].get("action") != "approve":
+            return False
+        last = hist[-1]
+        if last.get("content_sha256") != self._sha(cap["content"]):
+            return False
+        if self._key is None:
+            return True
+        sig = last.get("signature")
+        return bool(sig) and hmac.compare_digest(
+            sig, self._sign(cap["id"], cap["content"], "approve", last.get("reviewer", "")))
+
+    @staticmethod
+    def _check_reserved(metadata):
+        bad = set(metadata or {}) & {"approval_history", "approval_status"}
+        if bad:
+            raise ValueError(f"{sorted(bad)} can only be changed through review_capability")
+
+    def verify_approvals(self) -> List[int]:
+        """Ids of skills marked approved whose approval record is missing, for
+        different content, or (with a key) not validly signed - i.e. approved
+        outside `review_capability`. They are not usable."""
+        return sorted(c["id"] for c in self.get_capabilities("skill")
+                      if c["approved"] and not self._valid_approval(c, strict=True))
+
+    def set_reviewers(self, names: Optional[List[str]]):
+        """Only these names may review skills (None removes the restriction)."""
+        if names is not None:
+            names = sorted({n.strip() for n in names if isinstance(n, str) and n.strip()})
+            if any(n.lower() == AUTO_REVIEWER for n in names):
+                raise ValueError(f"{AUTO_REVIEWER!r} is reserved")
+        self.set_meta("reviewers", names)
+
+    def get_reviewers(self) -> Optional[List[str]]:
+        return self.get_meta("reviewers")
+
+    def annotate_capability(self, capability_id: int, metadata: Dict):
+        """Merge metadata WITHOUT bumping the version or touching approval (for
+        evidence such as a re-check result)."""
+        self._check_reserved(metadata)
+        with self._lock:
+            cur = self.get_capability(capability_id)
+            if cur is None:
+                raise KeyError(f"capability {capability_id} not found")
+            self._conn.execute("UPDATE capabilities SET metadata=? WHERE id=?",
+                               (json.dumps({**cur["metadata"], **metadata}), capability_id))
+            self._conn.commit()
+
+    def baseline_fingerprint(self) -> List[List[int]]:
+        """(id, version) of every usable capability: what an agent would see now."""
+        return sorted([c["id"], c["version"]] for c in self.get_active_capabilities())
+
     def review_capability(self, capability_id: int, approve: bool, reviewer: str,
-                          note: str = "", expected_version: int = None) -> Dict:
+                          note: str = "", expected_version: int = None,
+                          require_recheck: bool = False) -> Dict:
         """Record a human decision on a skill, with an audit trail in its metadata
-        (`approval_status`, `approval_history`). `expected_version` should be the
-        version the reviewer was shown: if the skill has changed since, the
-        review is refused (StaleReview) rather than approving unseen content.
+        (`approval_status`, `approval_history`).
+
+        * `reviewer` must be a non-empty name, not the reserved "auto", and on the
+          allow-list if one is set (`set_reviewers`).
+        * `expected_version`: the version the reviewer was shown; if the skill has
+          changed since, StaleReview is raised instead of approving unseen content.
+        * `require_recheck` (approvals only): the skill must have a PASSING
+          re-check (`approval.recheck_skill`) of its current content against the
+          capabilities usable now; otherwise RecheckRequired.
         Rejecting an approved skill revokes it. Returns the updated capability."""
+        return self._review(capability_id, approve, reviewer, note, expected_version,
+                            require_recheck, system=False)
+
+    def system_approve(self, capability_id: int, note: str = "skill_approval=auto") -> Dict:
+        """Approval by the pipeline itself (the gate's `skill_approval="auto"`),
+        recorded as reviewer "auto" and signed like any other."""
+        return self._review(capability_id, True, AUTO_REVIEWER, note, None, False, system=True)
+
+    def _review(self, capability_id, approve, reviewer, note, expected_version,
+                require_recheck, system):
         if not isinstance(reviewer, str) or not reviewer.strip():
             raise ValueError("a review needs a named reviewer")
+        reviewer = reviewer.strip()
+        if not system:
+            if reviewer.lower() == AUTO_REVIEWER:
+                raise ValueError(f"{AUTO_REVIEWER!r} is reserved for the pipeline")
+            allowed = self.get_reviewers()
+            if allowed is not None and reviewer not in allowed:
+                raise ReviewerNotAllowed(f"{reviewer!r} is not an authorised reviewer")
         with self._lock:
             cur = self.get_capability(capability_id)
             if cur is None:
@@ -213,10 +336,21 @@ class CapabilityStore:
                 raise StaleReview(
                     f"skill {capability_id} is at version {cur['version']}, but the "
                     f"review was for version {expected_version}; read it again")
-            history = list(cur["metadata"].get("approval_history", []))
-            history.append({"action": "approve" if approve else "reject",
-                            "reviewer": reviewer.strip(), "note": note,
-                            "version": cur["version"], "at": time.time()})
+            if approve and require_recheck:
+                rc = cur["metadata"].get("recheck")
+                if not rc or not rc.get("passed") or rc.get("content_sha256") != self._sha(cur["content"]):
+                    raise RecheckRequired(
+                        f"skill {capability_id} has no passing re-check of its current content")
+                if rc.get("baseline") != self.baseline_fingerprint():
+                    raise RecheckRequired(
+                        f"the store changed since skill {capability_id} was re-checked; re-check again")
+            action = "approve" if approve else "reject"
+            entry = {"action": action, "reviewer": reviewer, "note": note,
+                     "version": cur["version"], "content_sha256": self._sha(cur["content"]),
+                     "at": time.time()}
+            if self._key is not None:
+                entry["signature"] = self._sign(capability_id, cur["content"], action, reviewer)
+            history = list(cur["metadata"].get("approval_history", [])) + [entry]
             meta = {**cur["metadata"], "approval_history": history,
                     "approval_status": "approved" if approve else "rejected"}
             self._conn.execute(
@@ -233,6 +367,7 @@ class CapabilityStore:
         Metadata is merged into the existing metadata. Editing content resets
         approval for skills so a changed skill must be re-approved.
         """
+        self._check_reserved(metadata)
         with self._lock:
             cur = self.get_capability(capability_id)
             if cur is None:
@@ -263,21 +398,28 @@ class CapabilityStore:
             self._conn.commit()
             return cur.rowcount > 0
 
-    def approve_capability(self, capability_id: int):
-        self._set_approved(capability_id, True)
+    def approve_capability(self, capability_id: int, reviewer: str = None, note: str = ""):
+        """Approve a capability. For a SKILL this is `review_capability` (a named
+        `reviewer` is required, and it is recorded); for memory/knowledge it just
+        sets the flag."""
+        self._set_flag(capability_id, True, reviewer, note)
 
-    def revoke_approval(self, capability_id: int):
-        self._set_approved(capability_id, False)
+    def revoke_approval(self, capability_id: int, reviewer: str = None, note: str = ""):
+        """Revoke approval. For a skill this is a recorded rejection."""
+        self._set_flag(capability_id, False, reviewer, note)
 
-    def _set_approved(self, capability_id: int, value: bool):
+    def _set_flag(self, capability_id, value, reviewer, note):
         with self._lock:
-            cur = self._conn.execute(
-                "UPDATE capabilities SET approved=?, updated_at=? WHERE id=?",
-                (int(value), time.time(), capability_id)
-            )
-            self._conn.commit()
-            if cur.rowcount == 0:
+            cur = self.get_capability(capability_id)
+            if cur is None:
                 raise KeyError(f"capability {capability_id} not found")
+            if cur["store_type"] == "skill":
+                self.review_capability(capability_id, value, reviewer, note)
+                return
+            self._conn.execute(
+                "UPDATE capabilities SET approved=?, updated_at=? WHERE id=?",
+                (int(value), time.time(), capability_id))
+            self._conn.commit()
 
     # -- Evolution log -------------------------------------------------------
 

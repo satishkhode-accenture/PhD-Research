@@ -15,7 +15,6 @@ named human approves it (`CapabilityStore.review_capability`, or the
 a replacement. `skill_approval="auto"` restores automatic approval (for
 simulations with no human in the loop).
 """
-import time
 from dataclasses import dataclass
 from typing import List
 
@@ -63,12 +62,10 @@ class VerifiedEvolutionGate:
                            if hasattr(vr, "alpha_spent") else {}),
                         **cand.metadata,
                         **({"approval_status": "pending"} if pending else {}),
-                        **({"approval_status": "approved", "approval_history": [{
-                            "action": "approve", "reviewer": "auto", "note": "skill_approval=auto",
-                            "version": 1, "at": time.time()}]} if auto else {}),
                     },
-                    approved=auto
                 )
+                if auto:
+                    self._store.system_approve(cap_id)
                 self._store.log_evolution(
                     candidate_id=cap_id,
                     decision="ACCEPT",

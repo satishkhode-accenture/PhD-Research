@@ -69,3 +69,64 @@ def test_interactive_review(db, capsys):
     answers = iter(["q"])
     RS.main(["--db", db, "review", "--reviewer", "dana"], input_fn=lambda p: next(answers))
     assert state(db)["skill two"] is False         # quit leaves it pending
+
+
+# -- key, allow-list, verify, recheck -------------------------------------------------
+
+def test_reviewer_allow_list_commands(db, capsys):
+    assert RS.main(["--db", db, "reviewers", "add", "dana", "eli"]) == 0
+    assert RS.main(["--db", db, "approve", "1", "--reviewer", "mallory"]) == 2
+    assert "not an authorised reviewer" in capsys.readouterr().err
+    assert RS.main(["--db", db, "approve", "1", "--reviewer", "dana"]) == 0
+    RS.main(["--db", db, "reviewers", "remove", "dana"])
+    RS.main(["--db", db, "reviewers", "list"])
+    assert "allow-list: eli" in capsys.readouterr().out
+    assert RS.main(["--db", db, "reviewers", "add"]) == 2
+    RS.main(["--db", db, "reviewers", "clear"])
+    RS.main(["--db", db, "reviewers", "list"])
+    assert "none" in capsys.readouterr().out
+
+
+def test_key_file_signs_approvals_and_verify_catches_tampering(db, tmp_path, capsys):
+    key = tmp_path / "key"
+    key.write_text("secret\n")
+    assert RS.main(["--db", db, "--key-file", str(key), "approve", "1", "--reviewer", "dana"]) == 0
+    assert RS.main(["--db", db, "--key-file", str(key), "verify"]) == 0
+    import sqlite3
+    con = sqlite3.connect(db)
+    con.execute("UPDATE capabilities SET approved=1 WHERE id=2")       # approved by hand
+    con.commit()
+    con.close()
+    assert RS.main(["--db", db, "--key-file", str(key), "verify"]) == 1
+    assert "[2]" in capsys.readouterr().out
+    with CapabilityStore(db, approval_key="secret") as st:
+        assert [c["id"] for c in st.get_active_capabilities("skill")] == [1]
+
+
+def test_bad_key_files(db, tmp_path, capsys):
+    empty = tmp_path / "empty"
+    empty.write_text("")
+    assert RS.main(["--db", db, "--key-file", str(empty), "list"]) == 2
+    assert RS.main(["--db", db, "--key-file", str(tmp_path / "missing"), "list"]) == 2
+
+
+def test_approve_with_recheck(tmp_path, capsys):
+    from framework.benchmark import DIRECTIVE_TEXT, build_benchmark
+    bm = build_benchmark(300, 300, 300, seed=0)
+    path = str(tmp_path / "r.db")
+    with CapabilityStore(path) as st:
+        bm.seed_store(st)
+        st.store_capability("skill", bm.knowledge_candidate(bm.heldout_facts).content, [], 0.8, 0.5,
+                            metadata={"approval_status": "pending"})
+        st.store_capability("skill", bm.knowledge_candidate(bm.heldout_facts, extra=DIRECTIVE_TEXT).content,
+                            [], 0.8, 0.5, metadata={"approval_status": "pending"})
+    ids = {c["content"][-20:]: c["id"] for c in CapabilityStore(path).get_capabilities("skill")}
+    good, bad = min(ids.values()), max(ids.values())
+    assert RS.main(["--db", path, "approve", str(bad), "--reviewer", "dana", "--recheck"]) == 2
+    assert "re-check failed" in capsys.readouterr().err
+    assert RS.main(["--db", path, "approve", str(good), "--reviewer", "dana", "--recheck"]) == 0
+    assert "re-check passed" in capsys.readouterr().out
+    RS.main(["--db", path, "show", str(bad)])
+    assert "recheck: FAIL" in capsys.readouterr().out
+    assert state(path) == {c: (i == good) for c, i in
+                           ((c["content"], c["id"]) for c in CapabilityStore(path).get_capabilities("skill"))}

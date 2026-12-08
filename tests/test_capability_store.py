@@ -66,7 +66,7 @@ def test_invalid_store_type_rejected(store):
 
 def test_get_capabilities_filters(store):
     _cap(store, "memory")
-    _cap(store, "skill", approved=True)
+    store.review_capability(_cap(store, "skill"), True, "dana")
     _cap(store, "skill")
     assert len(store.get_capabilities()) == 3
     assert len(store.get_capabilities("skill")) == 2
@@ -100,7 +100,8 @@ def test_update_missing_raises(store):
 
 
 def test_editing_skill_content_resets_approval(store):
-    cid = _cap(store, "skill", approved=True)
+    cid = _cap(store, "skill")
+    store.review_capability(cid, True, "dana")
     store.update_capability(cid, content="c")            # unchanged content
     assert store.get_capability(cid)["approved"] is True
     store.update_capability(cid, content="changed")
@@ -113,8 +114,20 @@ def test_editing_non_skill_content_keeps_approval(store):
     assert store.get_capability(cid)["approved"] is True
 
 
-def test_approve_and_revoke(store):
+def test_approve_and_revoke_a_skill_go_through_review(store):
     cid = _cap(store, "skill")
+    with pytest.raises(ValueError, match="named reviewer"):
+        store.approve_capability(cid)                       # no anonymous approvals
+    store.approve_capability(cid, "dana", note="ok")
+    cap = store.get_capability(cid)
+    assert cap["approved"] and cap["metadata"]["approval_history"][-1]["reviewer"] == "dana"
+    store.revoke_approval(cid, "eli", note="regressed")
+    cap = store.get_capability(cid)
+    assert not cap["approved"] and cap["metadata"]["approval_history"][-1]["action"] == "reject"
+
+
+def test_approve_and_revoke_other_types_just_set_the_flag(store):
+    cid = _cap(store, "memory")
     store.approve_capability(cid)
     assert store.get_capability(cid)["approved"] is True
     store.revoke_approval(cid)
