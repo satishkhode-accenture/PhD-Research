@@ -274,3 +274,16 @@ def test_active_capabilities_filter(store):
     assert [c["id"] for c in store.get_active_capabilities("skill")] == []
     store.review_capability(sk, True, "dana")
     assert [c["id"] for c in store.get_active_capabilities("skill")] == [sk]
+
+
+def test_recency_order_does_not_depend_on_clock_resolution(store, monkeypatch):
+    """A coarse clock (Windows before Python 3.13 ticks every ~15 ms) returns the same
+    time for back-to-back writes; ordering must still follow the order of the writes."""
+    from framework import capability_store as cs
+    monkeypatch.setattr(cs.time, "time", lambda: 1_000_000.0)    # a frozen clock
+    a, b = _cap(store), _cap(store)
+    assert [c["id"] for c in store.get_capabilities()] == [b, a]
+    store.update_capability(a, content="new")
+    assert [c["id"] for c in store.get_capabilities()] == [a, b]
+    stamps = [store.get_capability(i)["updated_at"] for i in (a, b)]
+    assert len(set(stamps)) == 2 and all(s >= 1_000_000.0 for s in stamps)

@@ -10,6 +10,23 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 
+
+_clock_lock = threading.Lock()
+_last_stamp = 0.0
+
+
+def _now() -> float:
+    """Wall-clock time that never repeats within this process. On Windows (before
+    Python 3.13) `time.time()` ticks only every ~15 ms, so two writes in a row can get the
+    same stamp and "most recently updated first" would depend on the clock's resolution."""
+    global _last_stamp
+    with _clock_lock:
+        t = time.time()
+        if t <= _last_stamp:
+            t = _last_stamp + 1e-6
+        _last_stamp = t
+        return t
+
 STORE_TYPES = ("memory", "knowledge", "skill")
 
 
@@ -141,7 +158,7 @@ class CapabilityStore:
             cur = self._conn.execute(
                 "INSERT INTO experiences (task, action, outcome, reward, utility_class, created_at) "
                 "VALUES (?,?,?,?,?,?)",
-                (task, action, outcome, reward, utility_class, time.time())
+                (task, action, outcome, reward, utility_class, _now())
             )
             self._conn.commit()
             return cur.lastrowid
@@ -169,7 +186,7 @@ class CapabilityStore:
         if store_type == "skill" and approved and not (metadata or {}).get("approval_history"):
             raise ValueError("an approved skill needs an approval record: store it pending "
                              "and use review_capability (or system_approve)")
-        now = time.time()
+        now = _now()
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO capabilities "
@@ -351,7 +368,7 @@ class CapabilityStore:
             action = "approve" if approve else "reject"
             entry = {"action": action, "reviewer": reviewer, "note": note,
                      "version": cur["version"], "content_sha256": self._sha(cur["content"]),
-                     "at": time.time()}
+                     "at": _now()}
             if self._key is not None:
                 entry["signature"] = self._sign(capability_id, cur["content"], action, reviewer)
             history = list(cur["metadata"].get("approval_history", [])) + [entry]
@@ -359,7 +376,7 @@ class CapabilityStore:
                     "approval_status": "approved" if approve else "rejected"}
             self._conn.execute(
                 "UPDATE capabilities SET approved=?, metadata=?, updated_at=? WHERE id=?",
-                (int(approve), json.dumps(meta), time.time(), capability_id))
+                (int(approve), json.dumps(meta), _now(), capability_id))
             self._conn.commit()
             return self.get_capability(capability_id)
 
@@ -389,7 +406,7 @@ class CapabilityStore:
                 (new_content,
                  cur["utility_score"] if utility_score is None else utility_score,
                  cur["confidence"] if confidence is None else confidence,
-                 json.dumps(new_meta), int(approved), version, time.time(),
+                 json.dumps(new_meta), int(approved), version, _now(),
                  capability_id)
             )
             self._conn.commit()
@@ -422,7 +439,7 @@ class CapabilityStore:
                 return
             self._conn.execute(
                 "UPDATE capabilities SET approved=?, updated_at=? WHERE id=?",
-                (int(value), time.time(), capability_id))
+                (int(value), _now(), capability_id))
             self._conn.commit()
 
     # -- Evolution log -------------------------------------------------------
@@ -436,7 +453,7 @@ class CapabilityStore:
                 "(candidate_id, decision, lcb_delta_u, ucb_f, ucb_r, ucb_c, reason, created_at) "
                 "VALUES (?,?,?,?,?,?,?,?)",
                 (candidate_id, decision, lcb_delta_u, ucb_f, ucb_r, ucb_c,
-                 reason, time.time())
+                 reason, _now())
             )
             self._conn.commit()
 
