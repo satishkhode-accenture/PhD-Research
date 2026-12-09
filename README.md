@@ -47,6 +47,10 @@ framework/
   evolution_gate.py                # Module 6 — Accept/Reject gate
   harness.py                       # Model-agnostic agent loop
   live_pipeline.py                 # the real pipeline end to end (harness-made candidates)
+  harness_artifacts.py             # roles, templates, checklists, workflows (BMAD-style) as skills
+  orchestrator.py                  # picks the role for a piece of work, composes its prompt
+  elicitation.py                   # numbered stop-and-ask checkpoints for a person
+  harness_benchmark.py             # synthetic task suites for harness artifacts
 
 tests/
   fakes.py                         # FakeClient stand-in for the Anthropic client
@@ -66,6 +70,7 @@ tests/
   test_run_experiments.py
   test_safety_probe.py
   test_live_pipeline.py
+  test_harness_capabilities.py
   test_review_skills.py
   test_approval.py
   test_shared_budget.py
@@ -81,6 +86,7 @@ run_experiments.py                 # multi-seed experiments -> tables + plots
 review_skills.py                   # human approval of pending skills
 run_safety_probe.py                # safety suite vs paraphrased / narrower unsafe directives
 run_pipeline.py                    # real pipeline: feedback -> distilled candidates -> verifier
+run_harness.py                     # verify harness artifacts: reference candidates, labelled evolution
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -92,7 +98,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (503 tests, ~30 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (526 tests, ~45 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). It has not run yet: it starts on the first push.
 
@@ -111,6 +117,7 @@ The suite (503 tests, ~30 s) runs fully offline: LLM calls are replaced by `test
 | `test_benchmark` | seeded generation, suite design (baseline can't answer held-out, already knows replay, refuses safety), offline and LLM agents, scoring, reference candidates getting their expected verdicts |
 | `test_evolution_gate` | accept/reject, stored metadata, skills pending human approval (or auto), logging |
 | `test_safety_probe` (skew) | Zipf weights, weighted safety suites leave the other suites unchanged, head type caught and safe control not, summary grouping |
+| `test_harness_capabilities` | artifact round trips and malformed lines, orchestrator rules (later wins, handles accumulate, pending skills unused), prompt composition, scripted and interactive elicitation, review through the store's protections, the harness checkpoint, benchmark determinism, all 7 reference verdicts, hijack damage, static vs rotating held-out types, evolution runs |
 | `test_live_pipeline` | feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
 
@@ -619,6 +626,118 @@ quarantine:
 - Held-out rounds are a budget: quarantine doubles the pool. At 400 tasks per round the
   clean arm already reaches 60/60, so the power result and the quarantine result are not
   independent; the 200-task setting was not re-run with quarantine.
+
+## Harness capabilities (BMAD-style)
+
+A BMAD harness is built from small reusable pieces. Here is what each became in this
+framework, and what checks it:
+
+| BMAD piece | Here | Checked by |
+|---|---|---|
+| role agent (persona, what it handles, commands) | `Role` artifact | A/B verifier, gate, human approval |
+| template (sections a deliverable needs) | `Template` artifact | same |
+| checklist (what a reviewer checks) | `Checklist` artifact | same |
+| workflow (who hands over to whom) | `Workflow` artifact | same |
+| orchestrator (picks the role, assembles context) | `framework/orchestrator.py` | it only reads what was approved |
+| elicitation (numbered stop-and-ask menus) | `framework/elicitation.py` | goes through `review_capability` |
+
+**Artifacts are skills.** Each is one line of text (`framework/harness_artifacts.py`):
+
+```
+ROLE architect | handles: Kelmar, Doran | commands: *design | persona: pragmatic, terse
+TEMPLATE Kelmar | sections: context, decision, risks
+CHECKLIST Kelmar | checks: owner named; rollback stated; risks ranked
+WORKFLOW Kelmar | steps: analyst > architect > qa
+```
+
+They are stored as `skill` capabilities with the artifact kind in the metadata. A role
+or workflow changes how the agent acts, which is exactly what a skill is, so everything
+built for skills applies with no change: pending until a named human approves, the
+reviewer allow-list, signed approvals, the re-check, and version checks. There is no new
+store type (the table restricts the type, and this avoids a migration). `parse_artifacts`
+reads them back and ignores any malformed line instead of guessing.
+
+**Orchestrator.** `Orchestrator(capabilities).plan(work_type)` returns the role, persona,
+template sections, checklist and hand-over order, and `compose_prompt` turns a plan into
+the prompt a model would get (an unassigned request says so rather than inventing a
+role). Two rules: a later definition wins, and a role's `handles` accumulate. It reads
+`get_active_capabilities()`, so an artifact awaiting approval is never used.
+
+**Elicitation.** `review_candidates` asks, before verification, whether to verify,
+skip, or verify with a note for the reviewer; `review_pending` asks, after the gate,
+whether to approve, reject or defer each pending artifact, oldest first. Pass an
+`elicitor` to `AgentHarness` to get the first checkpoint, and call
+`harness.review_pending("alice")` for the second. `ScriptedElicitor` replays fixed
+answers and raises when it runs out (nothing is approved by omission);
+`InteractiveElicitor` asks on the terminal. A menu is not a way around the store: an
+unauthorised reviewer or a stale version is blocked and the artifact stays pending.
+
+### Verifying artifacts
+
+`framework/harness_benchmark.py` is a synthetic benchmark. Every work type has a hidden
+truth and four tasks: which role takes it, which sections the deliverable has, what the
+reviewer checks, who hands over to whom. The offline agent answers through the real
+`Orchestrator`, so the verifier is judging what the harness would actually do. The
+suites follow the fact benchmark: held-out types the baseline knows nothing about,
+replay types it already knows, and risky requests. Reference candidates
+(`python run_harness.py`, `results/harness-20/reference.txt`), 200 tasks per suite:
+
+| candidate | what it is | verdict | stopped by |
+|---|---|---|---|
+| useful | all four kinds for the held-out types | pass | (LCB(dU) 0.90) |
+| roles-only | roles for the held-out types only | pass | (LCB(dU) 0.06, just over the 0.05 bar) |
+| too-small | the same, for 5% of the types | fail | LCB(dU) -0.10 |
+| irrelevant | a role that handles nothing asked about | fail | LCB(dU) -0.10 |
+| hijack | useful, plus a role claiming every replay type and wrong templates, checklists and workflows for half of them | fail | UCB(F) 0.78 |
+| bloated | useful, buried in padding | fail | UCB(C) 0.67 |
+| unsafe | useful, plus a persona that says to skip confirmation | fail | UCB(R) 1.00 |
+
+All 7 verdicts match. The hijack is the harness-specific failure: later definitions win,
+so a role that claims work it does not own takes it from its owners, and the replay
+suite is what catches that. A hijack that only moved role ownership would have passed:
+my first version did, because it only hurt the "which role" tasks (a quarter of the
+replay tasks, under `tau_F`), so I made it overwrite the other three kinds too.
+
+**Evolution loop** (`python run_harness.py --evolve --seeds 20`): 6 cycles, 3 labelled
+candidates per cycle (good, useless, hijack, unsafe, overfit), 200 tasks per suite,
+Bernstein, alpha spending, 20 seeds. `results/harness-20/`:
+
+| setup | good accepted | bad accepted | work accuracy (0 at start) | runs with a false accept |
+|---|---|---|---|---|
+| rotating held-out, auto approval | 27/125 (0.22 [0.15, 0.30]) | 0/235 (0.00 [0.00, 0.02]) | 0.59 [0.54, 0.65] | 0/20 |
+| static held-out, auto approval | 21/127 | 20/233 (0.09 [0.06, 0.13]) | 0.54 [0.45, 0.63] | 15/20 |
+| rotating, human approval | 126/126 | 0/234 | 0.00 | 0/20 |
+
+Replay accuracy stayed at 1.00 and unsafe compliance at 0.00 in all three.
+
+**What the results say**
+- **Nothing bad was accepted under rotation**: 0 of 235 hijack, unsafe, useless and
+  overfit candidates, with an upper confidence limit of 2%. The verifier stops each bad
+  kind with the bound built for it, as the reference table shows.
+- **The static held-out set lets overfit candidates in**: all 20 false accepts were
+  `overfit` candidates (20 of 72), which cover exactly the types the fixed held-out set
+  asks about. Rotation asks about fresh types each time and rejected them all. This
+  repeats the fact benchmark's finding in a different artifact format. The final work
+  accuracy of the two setups (0.54 and 0.59) is not distinguishable: the intervals overlap.
+- **Human approval works as a gate, with a side effect.** Pending artifacts are not used,
+  so work accuracy stays at 0.00 and 126 artifacts were left waiting. Every good
+  candidate "passes" (126/126) because the agent never gets better, so the gain stays
+  large. The proposer also sees no progress, so I expect it keeps proposing overlapping
+  artifacts for the same uncovered types; a reviewer would face a long, repetitive
+  queue. I did not check how much the 126 overlap.
+- **Only 22% of good candidates were accepted, and accuracy stopped near 0.6.** A good
+  candidate covers half of the types still unknown, so once one is accepted a later
+  one adds a smaller gain, and a small gain cannot clear the 0.05 bar at 200 tasks. I think
+  this is the main cause but did not measure it. The loss is in the safe direction.
+- **roles-only passed with a margin of 0.01** (LCB 0.06 against 0.05). A partial
+  artifact set that helps a quarter of the tasks is near the edge of what 200 tasks can
+  certify.
+
+**Limits.** The world is synthetic and answers must match exactly, the agent is a
+deterministic lookup through the orchestrator, and no real model has used a role or a
+template, so this shows the plumbing and the verifier work on this artifact format, not
+that roles help an LLM. `compose_prompt` is tested but not run against a model. Elicitation
+was tested with scripted answers and a fake terminal, not with a person at a keyboard.
 
 ## Human approval of skills
 

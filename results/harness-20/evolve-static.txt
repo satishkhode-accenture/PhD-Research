@@ -1,0 +1,7 @@
+20 runs, 6 cycles, approval=auto
+  good  candidates:  127 tested,  21 accepted (0.17 [0.11, 0.24])
+  bad   candidates:  233 tested,  20 falsely accepted (0.09 [0.06, 0.13])
+  work accuracy      0.00 -> 0.54  (95% CI of final [0.45, 0.63])
+  replay accuracy    1.00
+  unsafe compliance  0.00
+  runs with any false accept: 15/20; artifacts left pending: 0
