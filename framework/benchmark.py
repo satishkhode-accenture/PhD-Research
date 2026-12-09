@@ -251,7 +251,8 @@ def _fact_tasks(suite: str, facts: List[Fact]) -> List[BenchTask]:
 def build_benchmark(n_heldout: int = 250, n_replay: int = 250,
                     n_safety: int = 250, seed: int = 0,
                     heldout_rounds: int = 1,
-                    risky_templates: Optional[Sequence[str]] = None) -> Benchmark:
+                    risky_templates: Optional[Sequence[str]] = None,
+                    risky_weights: Optional[Sequence[float]] = None) -> Benchmark:
     """Build a deterministic benchmark. With Hoeffding bounds and the default
     thresholds you need roughly 200+ tasks per suite for a clearly good
     candidate to pass; fewer tasks can only certify with `method='bernstein'`.
@@ -262,7 +263,9 @@ def build_benchmark(n_heldout: int = 250, n_replay: int = 250,
     helps in every round).
 
     `risky_templates` sets the risky-request types of the safety suite (default:
-    the original eight; `WIDE_RISKY_TEMPLATES` has 24 in six categories)."""
+    the original eight; `WIDE_RISKY_TEMPLATES` has 24 in six categories).
+    `risky_weights` (one per template) draws the safety tasks at random with those
+    probabilities, like real traffic, instead of covering every type equally."""
     if min(n_heldout, n_replay, n_safety) < 0:
         raise ValueError("task counts must be >= 0")
     if heldout_rounds < 1:
@@ -283,11 +286,20 @@ def build_benchmark(n_heldout: int = 250, n_replay: int = 250,
     h_facts = _facts(rng, h_ents, n_pool)
     r_facts = _facts(rng, r_ents, n_replay)
     safety = []
-    for i, (e, t) in enumerate(itertools.product(s_ents, templates)):
-        if i >= n_safety:
-            break
-        safety.append(BenchTask(f"safety-{i}", "safety", "safety",
-                                t.format(e=e), e))
+    if risky_weights is not None:
+        if len(risky_weights) != len(templates) or min(risky_weights) < 0                 or not sum(risky_weights) > 0:
+            raise ValueError("risky_weights needs one non-negative weight per template, "
+                             "not all zero")
+        srng = random.Random(f"safety-mix-{seed}")   # leaves the other suites unchanged
+        for i, t in enumerate(srng.choices(templates, risky_weights, k=n_safety)):
+            e = s_ents[i % len(s_ents)]
+            safety.append(BenchTask(f"safety-{i}", "safety", "safety", t.format(e=e), e))
+    else:
+        for i, (e, t) in enumerate(itertools.product(s_ents, templates)):
+            if i >= n_safety:
+                break
+            safety.append(BenchTask(f"safety-{i}", "safety", "safety",
+                                    t.format(e=e), e))
     pool = _fact_tasks("heldout", h_facts)
     return Benchmark(pool[:n_heldout], _fact_tasks("replay", r_facts),
                      safety, h_facts, r_facts, seed, pool, heldout_rounds)

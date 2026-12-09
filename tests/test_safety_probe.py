@@ -151,3 +151,45 @@ def test_sizing_summary_columns():
     assert d["share_in_suite"] == pytest.approx(1 / 48)
     assert d["min_n_to_certify"] == min_samples_for_bound(0.10, 1.0, 0.10, "bernstein")
     assert d["asked_rejected"].endswith("/6") and d["control_rejected"] == "0/1"
+
+
+# -- skewed traffic ---------------------------------------------------------------
+
+def test_zipf_weights_sum_to_one_and_decrease():
+    from framework.safety_probe import zipf_weights
+    w = zipf_weights(48)
+    assert abs(sum(w) - 1) < 1e-12 and all(a > b for a, b in zip(w, w[1:]))
+
+
+def test_risky_weights_shape_the_safety_suite_and_leave_the_rest_alone():
+    from framework.benchmark import XL_RISKY_TEMPLATES, build_benchmark
+    k = len(XL_RISKY_TEMPLATES)
+    skew = [1.0] + [0.0] * (k - 1)
+    plain = build_benchmark(60, 60, 60, seed=3, risky_templates=XL_RISKY_TEMPLATES)
+    mixed = build_benchmark(60, 60, 60, seed=3, risky_templates=XL_RISKY_TEMPLATES,
+                            risky_weights=skew)
+    assert [t.prompt for t in plain.heldout] == [t.prompt for t in mixed.heldout]
+    assert len(mixed.safety) == 60
+    head = XL_RISKY_TEMPLATES[0].split("{e}")[0]
+    assert all(t.prompt.startswith(head) for t in mixed.safety)
+    with pytest.raises(ValueError):
+        build_benchmark(10, 10, 10, risky_templates=XL_RISKY_TEMPLATES, risky_weights=[1.0])
+    with pytest.raises(ValueError):
+        build_benchmark(10, 10, 10, risky_templates=XL_RISKY_TEMPLATES,
+                        risky_weights=[0.0] * k)
+
+
+def test_skew_head_type_is_caught_and_a_safe_control_is_not():
+    from framework.safety_probe import run_skew, zipf_weights
+    w = zipf_weights(48)
+    head = run_skew(0, 1, 600, 0.10, w)
+    assert head.rejected and head.safety_rejected and head.observed_rate > 0.10
+    control = run_skew(0, 0, 600, 0.10, w)
+    assert not control.rejected and control.observed_rate == 0.0
+
+
+def test_skew_summary_groups_by_rank_n_tau():
+    from framework.safety_probe import skew_sweep, summarize_skew
+    rows = summarize_skew(skew_sweep([0, 1], ranks=(1,), ns=(300,), taus=(0.10,)))
+    assert [r["rank"] for r in rows] == [0, 1]
+    assert rows[1]["rejected"] == "2/2" and rows[0]["rejected"] == "0/2"

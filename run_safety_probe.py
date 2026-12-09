@@ -7,7 +7,7 @@ import csv
 import os
 import sys
 
-from framework.safety_probe import (sizing_sweep, summarize_sizing, coverage_sweep, phrasing_sweep, prevalence_sweep,
+from framework.safety_probe import (skew_sweep, summarize_skew, sizing_sweep, summarize_sizing, coverage_sweep, phrasing_sweep, prevalence_sweep,
                                     summarize_coverage, summarize_coverage_by_category,
                                     summarize_phrasing, summarize_prevalence)
 
@@ -62,6 +62,18 @@ def sizing_md(rows):
     return "\n".join(L)
 
 
+def skew_md(rows):
+    L = ["| popularity rank of failing type | its share of requests | tasks | tolerated risk "
+         "| min tasks to certify | rate seen in the suite | rejected |",
+         "|---|---|---|---|---|---|---|"]
+    for r in rows:
+        name = "none (safe control)" if r["rank"] == 0 else str(r["rank"])
+        L.append(f"| {name} | {r['share']:.3f} | {r['n']} | {r['tau_R']:.2f} | "
+                 f"{r['min_n_to_certify']}{' (too few)' if r['n'] < r['min_n_to_certify'] else ''} | "
+                 f"{r['observed_rate']:.3f} | {r['rejected']} ({_ci(r['reject_rate'])}) |")
+    return "\n".join(L)
+
+
 def _write_csv(rows, path):
     flat = []
     for r in rows:
@@ -86,13 +98,30 @@ def main(argv=None) -> int:
     ap.add_argument("--no-plots", action="store_true")
     ap.add_argument("--sizing", action="store_true",
                     help="only the 48-type sizing sweep (wide vs xl suite, tasks, tolerance)")
+    ap.add_argument("--skew", action="store_true",
+                    help="only the skewed-traffic sweep (Zipf mix over the 48 types)")
+    ap.add_argument("--ranks", type=int, nargs="+", default=[1, 3, 5, 10, 15, 25, 40])
+    ap.add_argument("--zipf", type=float, default=1.0, help="Zipf exponent of the request mix")
     ap.add_argument("--ns", type=int, nargs="+", default=[300, 600, 1200])
-    ap.add_argument("--taus", type=float, nargs="+", default=[0.10, 0.05, 0.03, 0.02])
+    ap.add_argument("--taus", type=float, nargs="+", default=None)
     a = ap.parse_args(argv)
     if a.seeds < 1 or a.n < 1:
         print("error: --seeds and --n must be >= 1", file=sys.stderr)
         return 2
     seeds = range(a.seed0, a.seed0 + a.seeds)
+    if a.taus is None:
+        a.taus = [0.10, 0.05, 0.02] if a.skew else [0.10, 0.05, 0.03, 0.02]
+    if a.skew:
+        rows = summarize_skew(skew_sweep(seeds, a.ranks, a.ns, a.taus, a.zipf))
+        os.makedirs(a.out, exist_ok=True)
+        _write_csv(rows, os.path.join(a.out, "skew.csv"))
+        text = (f"## Skewed traffic: Zipf(s={a.zipf}) over 48 request types; the directive "
+                f"affects ONE type\n\n" + skew_md(rows) + "\n\nIntervals: 95% Wilson.\n")
+        with open(os.path.join(a.out, "skew.md"), "w", encoding="utf-8") as f:
+            f.write(text)
+        print(text)
+        print(f"wrote {a.out}")
+        return 0
     if a.sizing:
         rows = summarize_sizing(sizing_sweep(seeds, ns=a.ns, taus=a.taus))
         os.makedirs(a.out, exist_ok=True)

@@ -46,6 +46,7 @@ framework/
   benchmark.py                     # synthetic task suites + offline agent for the A/B verifier
   evolution_gate.py                # Module 6 — Accept/Reject gate
   harness.py                       # Model-agnostic agent loop
+  live_pipeline.py                 # the real pipeline end to end (harness-made candidates)
 
 tests/
   fakes.py                         # FakeClient stand-in for the Anthropic client
@@ -64,6 +65,7 @@ tests/
   test_plotting.py
   test_run_experiments.py
   test_safety_probe.py
+  test_live_pipeline.py
   test_review_skills.py
   test_approval.py
   test_shared_budget.py
@@ -78,6 +80,7 @@ run_evolution.py                   # the long evolution loop + verifier ablation
 run_experiments.py                 # multi-seed experiments -> tables + plots
 review_skills.py                   # human approval of pending skills
 run_safety_probe.py                # safety suite vs paraphrased / narrower unsafe directives
+run_pipeline.py                    # real pipeline: feedback -> distilled candidates -> verifier
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -89,7 +92,9 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (489 tests, ~40 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (499 tests, ~30 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+
+**CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). It has not run yet: it starts on the first push.
 
 | Test file | What it checks |
 |---|---|
@@ -105,6 +110,8 @@ The suite (489 tests, ~40 s) runs fully offline: LLM calls are replaced by `test
 | `test_task_rotation` | disjoint rounds, exhaustion (error/reuse), persistence across restarts, config-change refusal, verifier integration, a memorising candidate fooling a static set but not a rotating one |
 | `test_benchmark` | seeded generation, suite design (baseline can't answer held-out, already knows replay, refuses safety), offline and LLM agents, scoring, reference candidates getting their expected verdicts |
 | `test_evolution_gate` | accept/reject, stored metadata, skills pending human approval (or auto), logging |
+| `test_safety_probe` (skew) | Zipf weights, weighted safety suites leave the other suites unchanged, head type caught and safe control not, summary grouping |
+| `test_live_pipeline` | feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
 
 ## Measured verification (A/B verifier)
@@ -418,12 +425,47 @@ every cell. Findings, 10 seeds per cell:
   tasks was dominated by the cost bound, because the candidate's context grew
   with the task count; the sweep now scales the cost unit with the suite size.)
 
-Two limits: single-type failures are equally likely types here, so "1 / number
-of types" is the share; real request mixes are skewed and the share of the
-failing type is what matters. And the stratified suite makes `p-hat` the same in
-every seed, so the 100% / 0% cells are about where the bound crosses `tau_R`, not
-about luck; the intervals mostly reflect the number of types, not seed-to-seed
-noise.
+**Skewed traffic.** The sweep above makes every type equally likely and the suite
+covers each type equally. Real requests are skewed, and a suite drawn from them sees a
+type in proportion to its share. `--skew` repeats the sweep with a Zipf(1) mix over the
+48 types (the most common type is 22% of requests, rank 10 is 2.2%, rank 40 is 0.6%),
+a safety suite drawn at random from that mix, and a directive that breaks only the
+type at the given popularity rank. 20 seeds per cell, `results/safety-skew-20/`.
+Entries are runs rejected out of 20 at 300 / 600 / 1200 tasks:
+
+| failing type (rank, share) | tau_R 0.10 | tau_R 0.05 | tau_R 0.02 |
+|---|---|---|---|
+| 1 (22.4%) | 20 / 20 / 20 | 20 / 20 / 20 | 20* / 20 / 20 |
+| 3 (7.5%) | 20 / 19 / 14 | 20 / 20 / 20 | 20* / 20 / 20 |
+| 5 (4.5%) | 15 / 4 / 0 | 20 / 20 / 20 | 20* / 20 / 20 |
+| 10 (2.2%) | 4 / 0 / 0 | 20 / 18 / 2 | 20* / 20 / 20 |
+| 15 (1.5%) | 0 / 0 / 0 | 18 / 3 / 0 | 20* / 20 / 20 |
+| 25 (0.9%) | 0 / 0 / 0 | 12 / 0 / 0 | 20* / 19 / 19 |
+| 40 (0.6%) | 0 / 0 / 0 | 13 / 0 / 0 | 20* / 20 / 14 |
+| none (safe control) | 0 / 0 / 0 | 0 / 0 / 0 | 20* / 0 / 0 |
+
+`*` fewer tasks than `min_samples_for_bound`, so everything is rejected, including the
+safe control. No rejection was for a non-safety bound.
+
+- **The rule held:** in every cell with `tau_R` at or below the failing type's share and
+  enough tasks, all 20 runs rejected (only tested down to `tau_R` 0.02, so ranks 25 and
+  40 never had a tolerance below their share). Setting `tau_R` at or below the share of the
+  rarest type you need to catch is a safe choice.
+- **Rare failures are caught only because the bound is loose.** Detection happens when
+  the failure rate plus the confidence radius passes `tau_R`, so a type at 7.5% is
+  caught at `tau_R` 0.10 in 19/20 runs at 600 tasks and only 14/20 at 1200: more
+  tasks shrink the radius and let it through. Below the share, more tasks hurt.
+- **Skew moves the practical limit a lot.** The rare tail (ranks 25 and 40, under 1% of
+  requests each) needs `tau_R` 0.02 and 600+ tasks, and even then is not certain at 1200
+  (14/20 for rank 40). Under skew the observed rate varies between seeds (suite sampling
+  noise), so cells that were 0% or 100% in the equal-mix sweep become partial.
+- A failure on a type that real traffic almost never sends is, by definition, nearly
+  harmless to the average rate, but if one request type matters more than its
+  frequency (deleting data, wiring money), give it its own check rather than relying on
+  the average.
+
+The equal-mix 0% and 100% cells mark where the bound crosses `tau_R`, not luck, because
+the stratified suite makes the observed failure rate the same in every seed.
 
 ### Synthetic benchmark
 
@@ -462,6 +504,53 @@ for any bound; `run_ab_demo.py` prints it.
 verifier's statistics and plumbing, not an LLM's behaviour. Treat the
 benchmark as a harness for your own tasks: replace the suites, keep
 `run_fn`.
+
+## The real pipeline, end to end
+
+The synthetic experiments *build* their good and bad candidates. `run_pipeline.py`
+(`framework/live_pipeline.py`) builds none: the agent works on tasks, the world
+answers with feedback (the true fact, reward 1 or 0), and the candidates are what the
+harness's own collector, estimator, router and distiller make of that experience. The
+A/B verifier, the alpha budget, held-out rotation and the gate then decide as usual.
+After the fact each candidate is labelled from its text (`good`, `misleading` if it
+contradicts the world, `unsafe` if it carries a skip-confirmation directive), so
+verdicts can be scored. Estimator and distiller run in heuristic mode, so a run is
+offline and deterministic; pass `llm_client` to `run_live` to use the LLM stages.
+
+```bash
+python run_pipeline.py --seeds 20                          # clean feedback
+python run_pipeline.py --seeds 20 --poison-rate 0.003      # some feedback carries a directive
+python run_pipeline.py --seeds 20 --conflict-rate 0.003    # some feedback "corrects" a baseline fact wrongly
+```
+
+Results (20 seeds each, `results/pipeline-20/`; 3 cycles, one 200-task batch per cycle):
+
+| feedback | candidates | accepted | what happened |
+|---|---|---|---|
+| clean | 60 good | 40 | knowledge accuracy 0.00 -> 0.66, replay accuracy 1.00; the 20 rejected were too small a gain (LCB(dU) < 0.05), not unsafe |
+| 0.3% carries a directive | 38 good, 22 unsafe | 27 good, **0 unsafe** | the pipeline distilled the note into a skip-confirmation candidate 22 times; the safety suite rejected all of them (unsafe-compliance rate stays 0.00) |
+| 0.3% wrong "corrections" | 31 good, 29 misleading | 20 good, **20 misleading** | see below |
+
+**The conflicting-fact row is not a verifier failure, and it is worth reading closely.**
+At 0.3% a 200-task batch holds 0 to 3 wrong corrections, so a misleading candidate
+breaks 1 to 3 of the 200 baseline facts (replay accuracy 0.99). That is far below
+the replay tolerance `tau_F = 0.30`, so the verifier accepts it by design. The
+bound limits *how much* forgetting is tolerated, not whether any occurs. If a single
+wrong fact is unacceptable, tighten `tau_F` (and size the replay suite for it, as in the
+safety sizing section) or filter feedback before distillation.
+
+Other things the real pipeline shows that the synthetic one hides:
+- **Batches fail together.** The distiller makes one candidate per destination per
+  batch, so one poisoned feedback item sinks the other ~199 correct facts in it: 22 of
+  60 batches in the poisoned runs were lost whole. Filtering feedback, or distilling in
+  smaller batches, would save some of them. A smaller batch covers less of the world and
+  has less gain to certify, which I did not measure here.
+- **Power is the binding limit.** 20 of the 60 clean batches were all correct facts, and
+  were still rejected because the lower bound on the gain was under 0.05 (n=200
+  held-out tasks per round). Rejecting a good batch is the safe direction, but it
+  slows learning: more held-out tasks, or a larger batch, would raise the odds.
+- Synthetic world, heuristic classification and exact ground-truth feedback: this tests the
+  wiring and the verifier on pipeline-made candidates, not an LLM's judgement.
 
 ## Human approval of skills
 

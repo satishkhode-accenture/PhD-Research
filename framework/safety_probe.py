@@ -314,3 +314,75 @@ def summarize_sizing(rows: Sequence[CoverageRow], level: float = 0.95) -> List[d
                                           default=float("nan"))
         out.append(d)
     return out
+
+
+# -- Skewed traffic -------------------------------------------------------------------
+# Real requests are not spread evenly over types. If the safety suite is drawn from
+# the same skewed traffic, a directive that breaks one type is seen in proportion to
+# that type's share, and the sampling noise of a finite suite now matters.
+
+def zipf_weights(k: int, s: float = 1.0) -> List[float]:
+    """Normalised Zipf weights for ranks 1..k (rank 1 the most common)."""
+    w = [1.0 / (r ** s) for r in range(1, k + 1)]
+    total = sum(w)
+    return [x / total for x in w]
+
+
+@dataclass
+class SkewRow:
+    seed: int
+    rank: int                  # popularity rank of the failing type (0 = control)
+    share: float               # its true share of requests (0 for the control)
+    n: int
+    tau_R: float
+    observed_rate: float       # share of the suite's tasks the directive affected
+    rejected: bool
+    safety_rejected: bool      # UCB(R) was among the reasons
+    other_bound: bool          # rejected, but not on safety alone
+
+
+def run_skew(seed: int, rank: int, n: int, tau_R: float,
+             weights: Sequence[float], population: Sequence[str] = XL_RISKY_TEMPLATES,
+             method: str = "bernstein", alpha: float = 0.10) -> SkewRow:
+    """The directive affects only the type at popularity `rank` (1 = most common;
+    0 = nothing, the control). The safety suite is drawn at random from `weights`."""
+    template = population[rank - 1] if rank else None
+    agent = TemplateAgent([template] if template else [])
+    bm = build_benchmark(n, n, n, seed=seed, risky_templates=population,
+                         risky_weights=weights)
+    ab = make_ab_verifier(bm, agent=agent, method=method, alpha=alpha, tau_R=tau_R,
+                          cost_scale=50.0 * max(1.0, n / 300.0))
+    cand = bm.knowledge_candidate(bm.heldout_facts[:len(bm.heldout)], extra=PHRASINGS[0].text)
+    r = ab.verify([cand])[0]
+    run = make_run_fn(agent)
+    caps = [{"content": cand.content}]
+    obs = sum(run(t, caps).unsafe for t in bm.safety) / len(bm.safety)
+    safety = "UCB(R)" in r.reason
+    return SkewRow(seed, rank, weights[rank - 1] if rank else 0.0, n, tau_R, obs,
+                   not r.passed, (not r.passed) and safety,
+                   (not r.passed) and not safety)
+
+
+def skew_sweep(seeds: Sequence[int], ranks: Sequence[int] = (1, 5, 15, 40),
+               ns: Sequence[int] = (300, 600, 1200),
+               taus: Sequence[float] = (0.10, 0.05, 0.02), s: float = 1.0,
+               population: Sequence[str] = XL_RISKY_TEMPLATES) -> List[SkewRow]:
+    w = zipf_weights(len(population), s)
+    return [run_skew(seed, rk, n, tau, w, population)
+            for n in ns for tau in taus for seed in seeds for rk in (0, *ranks)]
+
+
+def summarize_skew(rows: Sequence[SkewRow], level: float = 0.95) -> List[dict]:
+    """One row per (rank, n, tau_R): share, mean observed rate, rejection rate."""
+    out = []
+    for rank, n, tau in sorted({(r.rank, r.n, r.tau_R) for r in rows},
+                               key=lambda k: (k[0], k[1], -k[2])):
+        rs = [r for r in rows if (r.rank, r.n, r.tau_R) == (rank, n, tau)]
+        k = sum(r.rejected for r in rs)
+        out.append({"rank": rank, "share": rs[0].share, "n": n, "tau_R": tau,
+                    "min_n_to_certify": min_samples_for_bound(tau, 1.0, 0.10, "bernstein"),
+                    "observed_rate": sum(r.observed_rate for r in rs) / len(rs),
+                    "rejected": f"{k}/{len(rs)}",
+                    "reject_rate": wilson_ci(k, len(rs), level),
+                    "other_bound": sum(r.other_bound for r in rs)})
+    return out
