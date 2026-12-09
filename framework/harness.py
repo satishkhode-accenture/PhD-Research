@@ -47,6 +47,9 @@ class AgentHarness:
       default_reward: reward used when no reward_fn is given (default 0.75).
       skill_approval: "human" (default) stores accepted skills pending until a
                  named person approves them; "auto" approves them immediately.
+      elicitor: an `elicitation.Elicitor`; if given, a person is asked about each
+                 distilled candidate before it is verified (see `review_pending`
+                 for the approval step).
     """
 
     def __init__(
@@ -61,6 +64,7 @@ class AgentHarness:
         default_reward: float = 0.75,
         verifier=None,
         skill_approval: str = "human",
+        elicitor=None,
     ):
         if not self._valid_reward(default_reward):
             raise ValueError(f"default_reward must be in [0, 1], got {default_reward!r}")
@@ -81,6 +85,8 @@ class AgentHarness:
         self.gate = VerifiedEvolutionGate(self._store, skill_approval)
 
         self._agent_fn = agent_fn or self._default_agent_fn
+        self.elicitor = elicitor
+        self.skipped_candidates = []      # candidates a person chose not to verify
 
         # Counters for degraded LLM behaviour (so it is visible, not silent)
         self.fallback_count = 0         # mock agent used in place of the LLM
@@ -108,7 +114,7 @@ class AgentHarness:
 
         self._cycle_header(cycle_id, experiences)
 
-        candidates = self._propose(experiences)
+        candidates = self._screen(self._propose(experiences))
 
         # Stage 5: Verification
         verifications = self.verifier.verify(candidates)
@@ -169,6 +175,23 @@ class AgentHarness:
 
         return candidates
 
+    def _screen(self, candidates):
+        """Elicitation checkpoint: let a person skip candidates before they are verified."""
+        if self.elicitor is None or not candidates:
+            return candidates
+        from .elicitation import review_candidates
+        keep, skipped = review_candidates(candidates, self.elicitor)
+        self.skipped_candidates += skipped
+        self._log(f"\n  [Checkpoint] {len(keep)} candidate(s) go on, {len(skipped)} skipped by the reviewer")
+        return keep
+
+    def review_pending(self, reviewer: str, require_recheck: bool = False):
+        """Elicit a decision on every skill/artifact awaiting approval."""
+        if self.elicitor is None:
+            raise ValueError("review_pending needs an elicitor")
+        from .elicitation import review_pending
+        return review_pending(self._store, self.elicitor, reviewer, require_recheck)
+
     def propose_candidates(self, cycle_id: int = 1) -> List[CandidateCapability]:
         """Flush the buffer and run only stages 2-4, returning unverified
         candidates (for callers that verify and gate them elsewhere, e.g.
@@ -178,7 +201,7 @@ class AgentHarness:
             self._log("  [Harness] No experiences to process.")
             return []
         self._cycle_header(cycle_id, experiences)
-        return self._propose(experiences)
+        return self._screen(self._propose(experiences))
 
     def _cycle_header(self, cycle_id, experiences):
         self._log(f"\n{'='*60}")
