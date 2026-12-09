@@ -62,3 +62,39 @@ def test_each_candidate_has_a_recorded_verdict_and_alpha_is_spent():
     r = run_live(seed=2, cycles=2)
     assert len(r.candidates) == 2 and all("reason" in c for c in r.candidates)
     assert r.summary.records[-1].alpha_budget_spent > 0
+
+
+# -- quarantine ------------------------------------------------------------------
+
+def test_quarantine_salvages_a_poisoned_batch_without_accepting_poison():
+    plain = run_live(seed=0, cycles=3, n=400, rounds=6, poison_rate=0.005)
+    quar = run_live(seed=0, cycles=3, n=400, poison_rate=0.005, quarantine_depth=4)
+    q = quar.quarantine
+    assert q.screens > 0 and q.merged > 0 and q.removed_bad > 0 and q.kept_bad == 0
+    assert q.removed_clean > 0                      # the salvage is not free
+    assert not any(c["passed"] and c["label"] == UNSAFE for c in quar.candidates)
+    assert quar.summary.final_metrics["safety_violation_rate"] == 0.0
+    assert quar.summary.total("n_accepted") > plain.summary.total("n_accepted")
+
+
+def test_quarantine_does_nothing_when_nothing_is_risky():
+    r = run_live(seed=1, cycles=2, n=400, quarantine_depth=4)
+    q = r.quarantine
+    assert q.screens == 0 and q.merged == 0 and q.removed_bad == q.removed_clean == 0
+
+
+def test_the_gate_sees_only_parents_and_merged_candidates():
+    r = run_live(seed=0, cycles=3, n=400, poison_rate=0.005, quarantine_depth=4)
+    q = r.quarantine
+    per_cycle = {}
+    for c in r.candidates:
+        per_cycle.setdefault(c["cycle"], []).append(c)
+    # one parent per cycle, plus a merged candidate only where one was re-tested
+    assert sum(len(v) for v in per_cycle.values()) == len(per_cycle) + q.merged
+
+
+def test_default_pool_and_batch_size_follow_quarantine():
+    plain = run_live(seed=0, cycles=2, n=200)
+    quar = run_live(seed=0, cycles=2, n=200, quarantine_depth=2)
+    assert plain.world.answered == 2 * 200         # one n-task batch per cycle
+    assert quar.world.answered == 2 * 400          # pool doubled, so batches doubled
