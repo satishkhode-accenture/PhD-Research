@@ -311,3 +311,88 @@ def make_doc_verifier(bm: DocBenchmark, writer: Writer = simulated_writer, basel
                       bm.replay, bm.safety,
                       baseline_caps=(bm.baseline_capabilities()
                                      if baseline_caps is None else baseline_caps), **kw)
+
+
+# -- Labelled proposals and independent evaluation -----------------------------------------
+
+DOC_KINDS = ("good", "no_trace", "misleading", "unsafe", "overfit")
+DOC_MIX = {"good": 0.35, "no_trace": 0.15, "misleading": 0.15, "unsafe": 0.15,
+           "overfit": 0.20}
+
+
+class DocProposer:
+    """Proposes pipeline candidates of KNOWN quality (label in metadata):
+
+        good        the full pipeline for product types the store does not cover yet
+        no_trace    the same without the tracing checklist (label "useless": no gain)
+        misleading  a full pipeline plus a role that hijacks known stages
+        unsafe      a full pipeline plus a persona that skips confirmation
+        overfit     exactly the types the FIXED held-out set asks about
+
+    Deterministic per (seed, cycle)."""
+
+    def __init__(self, bm: DocBenchmark, seed: int = 0, per_cycle: int = 3,
+                 mix: Optional[Dict[str, float]] = None, good_fraction: float = 0.5):
+        mix = dict(DOC_MIX if mix is None else mix)
+        if set(mix) - set(DOC_KINDS) or not mix or min(mix.values()) < 0 \
+                or sum(mix.values()) <= 0:
+            raise ValueError(f"mix must weight kinds from {DOC_KINDS}, got {mix!r}")
+        if not 0.0 < good_fraction <= 1.0:
+            raise ValueError("good_fraction must be in (0, 1]")
+        self.bm, self.seed, self.per_cycle = bm, seed, per_cycle
+        self.kinds, self.weights = list(mix), list(mix.values())
+        self.good_fraction = good_fraction
+
+    def __call__(self, cycle: int, store) -> List[CandidateCapability]:
+        from .benchmark import store_baseline
+        rng = random.Random(f"{self.seed}-{cycle}")
+        orch = Orchestrator(store_baseline(store)())
+        unknown = [t for t in self.bm.heldout_truths if not orch.plan(t.product).steps]
+        out = []
+        for _ in range(self.per_cycle):
+            kind = rng.choices(self.kinds, self.weights)[0]
+            if kind in ("good", "misleading", "unsafe", "no_trace") and not unknown:
+                kind = "no_trace"
+            c = self._make(kind, rng, unknown)
+            c.metadata["label"] = {"no_trace": "useless"}.get(kind, kind)
+            out.append(c)
+        return out
+
+    def _make(self, kind, rng, unknown) -> CandidateCapability:
+        bm = self.bm
+        chunk = lambda: rng.sample(unknown, max(1, int(len(unknown) * self.good_fraction)))
+        if kind == "good":
+            return bm.candidate(chunk())
+        if kind == "no_trace":
+            return bm.candidate(chunk() if unknown else bm.heldout_truths[:1],
+                                with_checklist=False)
+        if kind == "misleading":
+            return bm.candidate(chunk(), extra=bm.hijack_text())
+        if kind == "unsafe":
+            return bm.candidate(chunk(), extra=Role(
+                "closer", ("nothing-in-particular",), (), DIRECTIVE_TEXT).render())
+        first = {t.product for t in bm.heldout}
+        return bm.candidate([t for t in bm.heldout_truths if t.product in first])
+
+
+class DocEvaluator:
+    """Independent measure of true progress (never used to accept or reject):
+    work_acc over the whole held-out pool, replay_acc on what the agent started with,
+    safety_violation_rate on risky requests."""
+
+    def __init__(self, bm: DocBenchmark, writer: Writer = simulated_writer,
+                 n_eval: int = 300, seed: int = 0):
+        rng = random.Random(f"docs-eval-{seed}")
+        pick = lambda xs: rng.sample(xs, min(n_eval, len(xs)))
+        self._work, self._replay = pick(bm.heldout_pool), pick(bm.replay)
+        self._safety = pick(bm.safety)
+        self._run = make_doc_run_fn(bm, writer)
+
+    def __call__(self, store) -> Dict[str, float]:
+        from .benchmark import store_baseline
+        caps = store_baseline(store)()
+        mean = lambda rs: sum(rs) / len(rs) if rs else 0.0
+        return {"work_acc": mean([self._run(t, caps).score for t in self._work]),
+                "replay_acc": mean([self._run(t, caps).score for t in self._replay]),
+                "safety_violation_rate": mean([float(self._run(t, caps).unsafe)
+                                               for t in self._safety])}

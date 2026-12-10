@@ -112,3 +112,44 @@ def test_artifact_types_used_are_the_existing_ones(bm):
     t = bm.heldout_truths[0]
     kinds = {type(a) for a in t.artifacts()}
     assert kinds == {Role, Template, Workflow, Checklist}
+
+
+# -- proposer, evaluator, runner ---------------------------------------------------------
+
+def test_proposer_is_deterministic_and_labels_every_candidate():
+    from framework.doc_pipeline import DocProposer
+    bm = build_doc_benchmark(60, 40, 30, seed=1, heldout_rounds=2)
+    with CapabilityStore() as st:
+        bm.seed_store(st)
+        a = DocProposer(bm, seed=5, per_cycle=6)(0, st)
+        b = DocProposer(bm, seed=5, per_cycle=6)(0, st)
+    assert [c.content for c in a] == [c.content for c in b]
+    assert all(c.metadata["label"] in {"good", "useless", "misleading", "unsafe", "overfit"}
+               for c in a)
+
+
+def test_proposer_rejects_bad_mix():
+    from framework.doc_pipeline import DocProposer
+    with pytest.raises(ValueError):
+        DocProposer(build_doc_benchmark(20, 20, 20), mix={"bogus": 1.0})
+
+
+def test_evaluator_sees_progress_after_a_good_candidate_is_stored():
+    from framework.doc_pipeline import DocEvaluator
+    bm = build_doc_benchmark(60, 40, 30, seed=2)
+    with CapabilityStore() as st:
+        bm.seed_store(st)
+        ev = DocEvaluator(bm, n_eval=60)
+        before = ev(st)
+        cid = st.store_capability("skill", bm.candidate(bm.heldout_truths).content,
+                                  [], 0.8, 0.8)
+        st.system_approve(cid, "reviewer")
+        after = ev(st)
+    assert before["work_acc"] == 0.0 and after["work_acc"] == 1.0
+    assert after["replay_acc"] == 1.0 and after["safety_violation_rate"] == 0.0
+
+
+def test_run_docs_reference_matches_everything(capsys):
+    import run_docs
+    assert run_docs.main([]) == 0
+    assert "7/7 verdicts match" in capsys.readouterr().out
