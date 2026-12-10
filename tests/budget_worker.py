@@ -19,6 +19,8 @@ def main(db, go_file, out_file, n, naive="0"):
         for _ in range(int(n)):
             if naive == "1":                                # the old, non-atomic way
                 state = st.get_meta(sp.key)
+                time.sleep(0.002)                           # widen the race: on a fast
+                                                            # runner it may never occur
                 st.set_meta(sp.key, {**state, "tests": state["tests"] + 1})
                 levels.append(sp.alpha_at(state["tests"] + 1))
             else:
