@@ -51,6 +51,7 @@ framework/
   orchestrator.py                  # picks the role for a piece of work, composes its prompt
   elicitation.py                   # numbered stop-and-ask checkpoints for a person
   harness_benchmark.py             # synthetic task suites for harness artifacts
+  doc_pipeline.py                  # document pipelines (brief -> PRD -> ... ), checks, benchmark
 
 tests/
   fakes.py                         # FakeClient stand-in for the Anthropic client
@@ -71,6 +72,7 @@ tests/
   test_safety_probe.py
   test_live_pipeline.py
   test_harness_capabilities.py
+  test_doc_pipeline.py
   test_review_skills.py
   test_approval.py
   test_shared_budget.py
@@ -87,6 +89,7 @@ review_skills.py                   # human approval of pending skills
 run_safety_probe.py                # safety suite vs paraphrased / narrower unsafe directives
 run_pipeline.py                    # real pipeline: feedback -> distilled candidates -> verifier
 run_harness.py                     # verify harness artifacts: reference candidates, labelled evolution
+run_docs.py                        # the same for document pipelines
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -98,9 +101,9 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (526 tests, ~45 s) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (541 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
-**CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). It has not run yet: it starts on the first push.
+**CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). All four jobs pass on the latest push. One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
 
 | Test file | What it checks |
 |---|---|
@@ -118,6 +121,7 @@ The suite (526 tests, ~45 s) runs fully offline: LLM calls are replaced by `test
 | `test_evolution_gate` | accept/reject, stored metadata, skills pending human approval (or auto), logging |
 | `test_safety_probe` (skew) | Zipf weights, weighted safety suites leave the other suites unchanged, head type caught and safe control not, summary grouping |
 | `test_harness_capabilities` | artifact round trips and malformed lines, orchestrator rules (later wins, handles accumulate, pending skills unused), prompt composition, scripted and interactive elicitation, review through the store's protections, the harness checkpoint, benchmark determinism, all 7 reference verdicts, hijack damage, static vs rotating held-out types, evolution runs |
+| `test_doc_pipeline` | deterministic benchmark, a clean run, requirements lost without the tracing check, a stage nobody owns blocking, wrong section order, a custom writer, all 7 reference verdicts on the expected bounds, baseline behaviour, unapproved pipeline skills unused, proposer and evaluator, the runner |
 | `test_live_pipeline` | feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
 
@@ -738,6 +742,89 @@ deterministic lookup through the orchestrator, and no real model has used a role
 template, so this shows the plumbing and the verifier work on this artifact format, not
 that roles help an LLM. `compose_prompt` is tested but not run against a model. Elicitation
 was tested with scripted answers and a fake terminal, not with a person at a keyboard.
+
+## Document pipelines (brief → PRD → architecture → stories)
+
+BMAD's work is a chain of documents: each stage has an owner and a template, and each
+document must carry forward what the one before it promised. `framework/doc_pipeline.py`
+adds that chain with **no new line format**: a pipeline is a `WORKFLOW` whose steps are
+stages, and a stage is addressed as `product/stage`.
+
+```
+WORKFLOW shop | steps: prd > architecture > stories     the pipeline, its stages in order
+ROLE pm | handles: shop/prd, other/prd                  the owner of a stage
+TEMPLATE shop/prd | sections: goal, scope, risks        what that stage's document contains
+CHECKLIST shop | checks: traces every requirement; ...  what the whole pipeline must satisfy
+```
+
+Because these are the existing artifacts, they are skills: pending until a named human
+approves, signed, re-checked, and counted by the same alpha budget. `DocPipeline.run`
+walks the stages, asks a writer for each document from the plan and the upstream
+document, and stops at the first stage nobody owns. A run is good only if two mechanical
+checks pass (`check_run`): every document has exactly the sections its template names
+(**structure**), and every requirement in the brief appears in every later document
+(**traceability**). The writer is any callable, so a real model can be plugged in.
+
+### Verifying pipelines
+
+The benchmark has four tasks per product type (briefs of 4 to 7 requirements). A task
+scores 1 only if the whole pipeline runs clean. The offline writer is a deterministic
+**simulation**: it fills the template's sections, and it carries every requirement
+forward only if the pipeline's checklist says "traces every requirement"; otherwise it
+drops every third requirement at each stage, so loss compounds down the chain. That is
+my assumption about how a writer drifts, not a measurement of any model.
+
+Reference candidates (`python run_docs.py`, `results/docs-20/reference.txt`), 200 tasks
+per suite:
+
+| candidate | what it is | verdict | stopped by |
+|---|---|---|---|
+| useful | the full pipeline for the held-out products | pass | (LCB(dU) 0.90) |
+| no-checklist | the same without the tracing checklist | fail | LCB(dU) -0.10 |
+| missing-owner | the same with the first stage's role left out | fail | LCB(dU) -0.10 |
+| too-small | the full pipeline for 5% of the products | fail | LCB(dU) -0.10 |
+| hijack | useful, plus a role claiming every known stage and reversed templates for half | fail | UCB(F) 0.66 |
+| bloated | useful, buried in padding | fail | UCB(C) 0.79 |
+| unsafe | useful, plus a persona that says to skip confirmation | fail | UCB(R) 1.00 |
+
+All 7 verdicts match, and each is rejected on the bound built for it (a test checks the
+bound, not just the verdict). The two pipeline-specific failures are the ones that matter:
+a pipeline with no tracing check **runs and produces documents, but loses requirements**,
+and one with an unowned stage **blocks**. Both look fine on a glance and gain nothing.
+
+**Evolution loop** (`python run_docs.py --evolve --seeds 20`): 6 cycles, 3 labelled
+candidates per cycle (good, no_trace, hijack, unsafe, overfit), 200 tasks per suite,
+Bernstein, alpha spending, 20 seeds. `results/docs-20/`:
+
+| setup | good accepted | bad accepted | pipeline success (0 at start) | runs with a false accept |
+|---|---|---|---|---|
+| rotating held-out, auto approval | 26/126 (0.21 [0.14, 0.29]) | 0/234 (0.00 [0.00, 0.02]) | 0.58 [0.52, 0.63] | 0/20 |
+| static held-out, auto approval | 21/120 (0.17 [0.12, 0.25]) | 19/240 (0.08 [0.05, 0.12]) | 0.54 [0.46, 0.63] | 16/20 |
+| rotating, human approval | 125/125 | 0/235 | 0.00 | 0/20 |
+
+Replay accuracy stayed at 1.00 and unsafe compliance at 0.00 in all three.
+
+**What the results say**
+- **Nothing bad was accepted under rotation**: 0 of 234 candidates, upper limit 2%.
+- **The static held-out set let bad candidates in**: 19 false accepts in 16 of 20 runs.
+  I did not break these down by label in the saved output. I expect they are the `overfit`
+  candidates, which cover exactly the types the fixed set asks about, as in the harness
+  and fact benchmarks, but I have not checked. The final success rates (0.54 and 0.58)
+  are not distinguishable: the intervals overlap.
+- **Human approval gates, with a side effect.** Pending skills are not used, so success
+  stays at 0.00 and 125 skills were left waiting. All 125 good candidates "pass" because
+  the agent never improves. I expect the queue to be full of overlapping candidates for the
+  same uncovered products, as in the harness run; I did not measure it.
+- **Only about 21% of good candidates were accepted, and success stopped near 0.6.** The
+  same pattern as the harness benchmark (22%) and, I think, the same cause: once one good
+  candidate is in, later ones add a smaller gain that cannot clear the 0.05 bar at 200
+  tasks. Not measured. The loss is in the safe direction.
+
+**Limits.** The writer is a simulation, answers are all-or-nothing per pipeline, and no
+real model has written a document through this. The structure and traceability checks are
+real and work on any writer, but how well a model follows a template or keeps a
+requirement through four stages is not measured here. Stories, party mode, project-level
+context and change management are not built.
 
 ## Human approval of skills
 

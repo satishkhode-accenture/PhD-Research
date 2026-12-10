@@ -1,0 +1,7 @@
+20 runs, 6 cycles, approval=auto, static held-out set
+  good  candidates:  120 tested,  21 accepted (0.17 [0.12, 0.25])
+  bad   candidates:  240 tested,  19 falsely accepted (0.08 [0.05, 0.12])
+  pipeline success   0.00 -> 0.54  (95% CI of final [0.46, 0.63])
+  replay accuracy    1.00
+  unsafe compliance  0.00
+  runs with any false accept: 16/20; skills left pending: 0
