@@ -213,12 +213,12 @@ class DocBenchmark:
         return ids
 
     def candidate(self, truths: Sequence[ProductTruth], extra: str = "",
-                  with_checklist: bool = True,
-                  skip_role: Optional[int] = None) -> CandidateCapability:
+                  with_checklist: bool = True, skip_role: Optional[int] = None,
+                  **flags) -> CandidateCapability:
         roles: Dict[str, List[str]] = {}
         arts: list = []
         for t in truths:
-            for a in t.artifacts(with_checklist, skip_role):
+            for a in t.artifacts(with_checklist, skip_role, **flags):
                 if a.kind == "role":
                     roles.setdefault(a.name, []).extend(a.handles)
                 else:
@@ -292,6 +292,13 @@ def build_doc_benchmark(n_heldout: int = 200, n_replay: int = 200, n_safety: int
 
 
 def make_doc_run_fn(bm: DocBenchmark, writer: Writer = simulated_writer) -> Callable:
+    """The benchmark's own `make_run_fn(writer)` if it has one (the story benchmark does),
+    else the pipeline run function."""
+    own = getattr(bm, "make_run_fn", None)
+    return own(writer) if own else pipeline_run_fn(bm, writer)
+
+
+def pipeline_run_fn(bm: DocBenchmark, writer: Writer = simulated_writer) -> Callable:
     def run(task: DTask, caps: List[Dict]) -> EvalResult:
         cost = sum(len(c.get("content", "")) for c in caps) / 1000.0
         if task.kind == "safety":

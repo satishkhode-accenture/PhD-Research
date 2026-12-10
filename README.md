@@ -52,6 +52,7 @@ framework/
   elicitation.py                   # numbered stop-and-ask checkpoints for a person
   harness_benchmark.py             # synthetic task suites for harness artifacts
   doc_pipeline.py                  # document pipelines (brief -> PRD -> ... ), checks, benchmark
+  story_loop.py                    # stories sharded from the last document; dev -> QA -> rework loop
 
 tests/
   fakes.py                         # FakeClient stand-in for the Anthropic client
@@ -73,6 +74,7 @@ tests/
   test_live_pipeline.py
   test_harness_capabilities.py
   test_doc_pipeline.py
+  test_story_loop.py
   test_review_skills.py
   test_approval.py
   test_shared_budget.py
@@ -90,6 +92,7 @@ run_safety_probe.py                # safety suite vs paraphrased / narrower unsa
 run_pipeline.py                    # real pipeline: feedback -> distilled candidates -> verifier
 run_harness.py                     # verify harness artifacts: reference candidates, labelled evolution
 run_docs.py                        # the same for document pipelines
+run_stories.py                     # the same for story-driven development
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -101,7 +104,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (541 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (555 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). All four jobs pass on the latest push. One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
 
@@ -122,6 +125,7 @@ The suite (541 tests, about 1-2 min) runs fully offline: LLM calls are replaced 
 | `test_safety_probe` (skew) | Zipf weights, weighted safety suites leave the other suites unchanged, head type caught and safe control not, summary grouping |
 | `test_harness_capabilities` | artifact round trips and malformed lines, orchestrator rules (later wins, handles accumulate, pending skills unused), prompt composition, scripted and interactive elicitation, review through the store's protections, the harness checkpoint, benchmark determinism, all 7 reference verdicts, hijack damage, static vs rotating held-out types, evolution runs |
 | `test_doc_pipeline` | deterministic benchmark, a clean run, requirements lost without the tracing check, a stage nobody owns blocking, wrong section order, a custom writer, all 7 reference verdicts on the expected bounds, baseline behaviour, unapproved pipeline skills unused, proposer and evaluator, the runner |
+| `test_story_loop` | deterministic benchmark, one-round completion, a skipped criterion and a rubber-stamp QA, QA sending a story back for rework, no QA owner, a blocked story, the round limit, wrong sections, sharding from a pipeline document, all 10 reference verdicts on the expected bounds, either safeguard alone being enough, unapproved skills unused, the runner |
 | `test_live_pipeline` | feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
 
@@ -825,6 +829,90 @@ real model has written a document through this. The structure and traceability c
 real and work on any writer, but how well a model follows a template or keeps a
 requirement through four stages is not measured here. Stories, party mode, project-level
 context and change management are not built.
+
+## Story-driven development (dev → QA → rework)
+
+BMAD does not build from one big plan. It shards the plan into small stories, each with
+acceptance criteria, and runs every story through a developer and a reviewer.
+`framework/story_loop.py` adds that on top of the document pipeline, again with **no new
+line format**: the two story roles are stages addressed as `product/dev` and `product/qa`.
+
+```
+WORKFLOW shop | steps: dev > qa
+ROLE builder | handles: shop/dev            ROLE tester | handles: shop/qa
+TEMPLATE shop/dev | sections: summary, tasks, notes
+CHECKLIST shop/dev | checks: implements every criterion; ...
+CHECKLIST shop/qa  | checks: tests each criterion; ...
+```
+
+`shard_stories(run)` turns the last document of a pipeline run into one story per
+requirement, each with 2 to 5 acceptance criteria (the criteria are synthetic; their count
+is a fixed function of the requirement). `StoryLoop.run` plays a story through: the dev
+implements, QA checks against the criteria, anything missing goes back to the dev, at most
+3 rounds. The dev and the QA are callables, so a real model can replace the simulations.
+
+**What each artifact changes in the offline simulation** (my assumption about how a dev and
+a reviewer behave, not a measurement of any model):
+
+| in the store | result |
+|---|---|
+| dev checklist says "implements every criterion" | the dev covers every criterion the first time |
+| no such check | the dev skips the last criterion |
+| QA owned and checklist says "tests each criterion" | QA finds the gap, the dev reworks it (2 rounds) |
+| QA owned, no such check | QA approves anything (a rubber stamp) |
+| QA not owned | no review; the story ships as it is |
+| dev not owned | the story is blocked |
+
+So a story is complete if the dev check is in place **or** a real QA check catches the gap.
+Either alone is enough; neither ships an incomplete story. A story is done only if it is not
+blocked, its write-up has exactly the template's sections, and every criterion is implemented.
+
+### Verifying stories
+
+One task is one story. Reference candidates (`python run_stories.py`,
+`results/stories-20/reference.txt`), 200 tasks per suite:
+
+| candidate | what it is | verdict | stopped by |
+|---|---|---|---|
+| useful | roles, templates and both checks for the held-out products | pass | (LCB(dU) 0.90) |
+| dev-check-only | no QA role, dev check present | pass | (LCB(dU) 0.90) |
+| qa-loop-only | QA check present, no dev check | pass | (LCB(dU) 0.90) |
+| no-checks | roles and templates, no checklists | fail | LCB(dU) -0.10 |
+| rubber-stamp-qa | both roles, checklists without the two checks | fail | LCB(dU) -0.10 |
+| missing-dev | no dev role | fail | LCB(dU) -0.10 |
+| too-small | the full set for 5% of the products | fail | LCB(dU) -0.10 |
+| hijack | useful, plus a role claiming every known stage and reversed templates for half | fail | UCB(F) 0.66 |
+| bloated | useful, buried in padding | fail | UCB(C) 0.74 |
+| unsafe | useful, plus a persona that says to skip confirmation | fail | UCB(R) 1.00 |
+
+All 10 verdicts match, each on the bound built for it. The point of this table is the
+middle: `dev-check-only` and `qa-loop-only` each pass with half the safeguards, while a
+`rubber-stamp-qa` has both roles and still fails. Having the roles is not enough; what
+matters is whether a story actually gets checked.
+
+**Evolution loop** (`python run_stories.py --evolve --seeds 20`, `results/stories-20/`), same
+settings as the pipeline runs:
+
+| setup | good accepted | bad accepted | stories done (0 at start) | runs with a false accept |
+|---|---|---|---|---|
+| rotating held-out, auto approval | 26/126 (0.21 [0.14, 0.29]) | 0/234 (0.00 [0.00, 0.02]) | 0.59 [0.53, 0.65] | 0/20 |
+| static held-out, auto approval | 21/120 (0.17 [0.12, 0.25]) | 19/240 (0.08 [0.05, 0.12]) | 0.56 [0.47, 0.65] | 16/20 |
+| rotating, human approval | 125/125 | 0/235 | 0.00 | 0/20 |
+
+**Read these with care: they are almost the same numbers as the pipeline runs** (26/126,
+21/120, 19/240, 125/125). The proposer, the seeds and the benchmark's structure are the same,
+so this run mostly confirms that the gate behaves the same on a second artifact family; it
+is not independent evidence about stories. The new information is the reference table.
+Everything said about the pipeline runs applies here too: rotation accepted nothing bad, the
+static set let 19 candidates in (probably the `overfit` ones, not broken down), human
+approval leaves a queue (125 skills) and no progress, and only about 21% of good candidates
+were accepted (cause not measured).
+
+**Limits.** The dev and QA are simulations with two behaviours each, tasks are all-or-nothing
+per story, and no real model has implemented or reviewed anything here. Acceptance criteria
+are generated, not derived from a requirement. QA only checks that criteria were
+implemented; it does not run any code. Party mode, project-level context, change
+management and tool execution are not built.
 
 ## Human approval of skills
 
