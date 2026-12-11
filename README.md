@@ -947,8 +947,8 @@ It changes no verdict: the accepted counts of these runs match the earlier ones 
   0.34. The smallest accepted gain was 0.41 (harness) and 0.46 (documents), the largest rejected
   one 0.34 and 0.29. A later candidate with a real gain of 0.12 is above `delta` and still
   cannot be certified: this is the sizing result again (a small gain needs many tasks), not a
-  fault in the candidates. The loss is in the safe direction, and I expect more held-out tasks
-  to certify smaller gains, but I did not re-run at a larger size.
+  fault in the candidates. The loss is in the safe direction, and more held-out tasks do
+  certify smaller gains (next subsection).
 - **My overlap explanation was wrong for the store.** All good candidates had every type new
   to the store (share 1.00), because the proposer only offers unknown types. Nothing a good
   candidate defines was already stored. The shrinking gain comes from there being less left,
@@ -971,8 +971,47 @@ It changes no verdict: the accepted counts of these runs match the earlier ones 
 
 **Limits.** Only the documents and harness families were probed; stories share the documents'
 proposer, seeds and structure, so I did not run them. The counts of later passes are small
-(6 to 7 per arm). The explanation that more tasks would help is an expectation from the earlier
-sizing results, not a measurement here.
+(6 to 7 per arm).
+
+### Does a larger held-out set fix it?
+
+The same runs at 400 tasks per suite (`results/acceptance-sizing/`, 20 seeds, auto approval,
+everything else unchanged). A larger set builds more types, so the proposals are not the
+same candidates as at 200; the comparison is of rates, not of identical runs.
+
+| tasks | family | good accepted | bad accepted | confidence radius | bar (mean gain) |
+|---|---|---|---|---|---|
+| 200 | harness | 27/125 (22%) | 0/235 | about 0.29 | about 0.34 |
+| 400 | harness | 46/121 (38%) | 0/239 | about 0.17 | about 0.22 |
+| 200 | documents | 26/126 (21%) | 0/234 | about 0.29 | about 0.34 |
+| 400 | documents | 44/119 (37%) | 0/241 | about 0.17 | about 0.22 |
+
+By how many good candidates had already passed, at 400 tasks (accepted / n, mean gain):
+
+| prior passes | harness | documents |
+|---|---|---|
+| 0 | 20/20, 0.50 | 20/20, 0.50 |
+| 1 | 19/21, 0.32 | 19/19, 0.33 |
+| 2 | 6/53, 0.14 | 5/63, 0.14 |
+| 3 or more | 1/27, 0.06 | 0/17, 0.06 |
+
+- **It is a power limit, as expected.** The radius fell from 0.29 to 0.17, so the bar fell
+  from about 0.34 to about 0.22 (smallest accepted gain 0.22, largest rejected 0.23 and
+  0.16). The second good candidate, which almost never passed at 200 tasks (7/76 and
+  6/80), now passes nearly always (19/21 and 19/19), and the third passes sometimes (6/53 and
+  5/63) instead of never.
+- **The gain per candidate is unchanged.** It still halves with each accept (0.50, 0.32,
+  0.14, 0.06). More tasks do not make candidates better, they let the verifier certify a
+  smaller true gain. A fourth candidate adding 0.06 is still below any practical bar.
+- **Nothing bad got through**: 0 of 239 and 0 of 241 bad candidates, upper limit about 1.5%.
+- **The cost is time and held-out types.** 400 tasks per suite needs twice the held-out types
+  per round (the pool is 600 types at 6 cycles) and each evaluation runs twice the tasks, so
+  the runs take longer (I did not time them separately).
+- **Less redundancy among passes**: later passes shared 0.25 and 0.23 of their types with
+  earlier ones (0.49 at 200 tasks). I did not investigate why. The human-approval queue was
+  not re-run at this size.
+
+The 800-task row is still running; I will add it when it finishes.
 
 ## Human approval of skills
 

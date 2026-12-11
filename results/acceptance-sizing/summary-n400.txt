@@ -1,0 +1,22 @@
+
+== harness-auto-n400.jsonl  (360 candidates)
+  good candidates by how many good ones had already passed:
+     prior    n  accepted  mean dU  mean LCB
+         0   20        20     0.50      0.33
+         1   21        19     0.32      0.15
+         2   53         6     0.14     -0.02
+        3+   27         1     0.06     -0.08
+  good candidates with every type new to the store: 1.00
+  smallest accepted gain 0.22; largest rejected gain 0.23
+  passed good: 46; of the 26 that passed after another, 0.25 of their types were already covered on average, 4 mostly (>50%) redundant
+
+== docs-auto-n400.jsonl  (360 candidates)
+  good candidates by how many good ones had already passed:
+     prior    n  accepted  mean dU  mean LCB
+         0   20        20     0.50      0.33
+         1   19        19     0.33      0.17
+         2   63         5     0.14     -0.02
+        3+   17         0     0.06     -0.08
+  good candidates with every type new to the store: 1.00
+  smallest accepted gain 0.22; largest rejected gain 0.16
+  passed good: 44; of the 24 that passed after another, 0.23 of their types were already covered on average, 3 mostly (>50%) redundant
