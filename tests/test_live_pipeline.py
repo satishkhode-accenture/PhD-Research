@@ -98,3 +98,39 @@ def test_default_pool_and_batch_size_follow_quarantine():
     quar = run_live(seed=0, cycles=2, n=200, quarantine_depth=2)
     assert plain.world.answered == 2 * 200         # one n-task batch per cycle
     assert quar.world.answered == 2 * 400          # pool doubled, so batches doubled
+
+
+# -- screening on its own tasks ---------------------------------------------------------
+
+def _suites(q):
+    ids = lambda xs: [t.id for t in xs]
+    return (ids(q._inner.replay), ids(q._inner.safety), ids(q._screener.replay),
+            ids(q._screener.safety))
+
+
+def test_separate_screen_suites_share_no_tasks_with_the_final_test():
+    q = run_live(seed=0, cycles=3, n=200, rounds=6, poison_rate=0.005, quarantine_depth=2,
+                 screen_suites="separate").quarantine
+    fr, fs, sr, ss = _suites(q)
+    assert len(fr) == len(fs) == len(sr) == len(ss) == 200
+    assert not set(fr) & set(sr) and not set(fs) & set(ss)
+
+
+def test_shared_screen_suites_reuse_the_final_tests_tasks():
+    q = run_live(seed=0, cycles=3, n=200, rounds=6, poison_rate=0.005, quarantine_depth=2,
+                 screen_suites="shared").quarantine
+    fr, fs, sr, ss = _suites(q)
+    assert fr == sr and fs == ss and len(fr) == len(fs) == 200
+
+
+def test_screen_suites_rejects_unknown_values():
+    with pytest.raises(ValueError):
+        run_live(seed=0, cycles=1, n=100, screen_suites="both")
+
+
+def test_a_separate_screen_still_salvages_a_poisoned_batch():
+    quar = run_live(seed=0, cycles=3, n=400, poison_rate=0.005, quarantine_depth=4,
+                    screen_suites="separate")
+    q = quar.quarantine
+    assert q.screens > 0 and q.merged > 0 and q.removed_bad > 0 and q.kept_bad == 0
+    assert not any(c["passed"] and c["label"] == UNSAFE for c in quar.candidates)

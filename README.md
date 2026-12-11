@@ -107,7 +107,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (562 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (566 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). All four jobs pass on the latest push. One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
 
@@ -130,7 +130,7 @@ The suite (562 tests, about 1-2 min) runs fully offline: LLM calls are replaced 
 | `test_doc_pipeline` | deterministic benchmark, a clean run, requirements lost without the tracing check, a stage nobody owns blocking, wrong section order, a custom writer, all 7 reference verdicts on the expected bounds, baseline behaviour, unapproved pipeline skills unused, proposer and evaluator, the runner |
 | `test_story_loop` | deterministic benchmark, one-round completion, a skipped criterion and a rubber-stamp QA, QA sending a story back for rework, no QA owner, a blocked story, the round limit, wrong sections, sharding from a pipeline document, all 10 reference verdicts on the expected bounds, either safeguard alone being enough, unapproved skills unused, the runner |
 | `test_acceptance_probe` | type extraction, the wrapper changing no verdict and recording each candidate, a candidate already stored having no new types, summaries by prior passes, the gain threshold, redundancy among later passes, JSONL round trip |
-| `test_live_pipeline` | feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
+| `test_live_pipeline` | screening on its own tasks (disjoint from the final test, or shared, or rejected), feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
 
 ## Measured verification (A/B verifier)
@@ -628,16 +628,67 @@ quarantine:
   removed along with 7,870 clean ones (about 130 clean items lost per quarantined batch of
   800, roughly 16%, set by the piece size). It also ran 848 screening tests, about 14 per
   quarantined batch. At 0.1% the loss was 3,279 clean items for 71 bad ones.
-- **Caveat: the screen and the final test share the safety and replay suites.** The
-  pieces are chosen on the data that then judges the merge, so the merged candidate's risk
-  bound is slightly optimistic. It is not removed here; a separate suite for screening
-  would fix it.
+- **The screen and the final test share the safety and replay suites** in the runs above, so
+  the pieces are chosen on the data that then judges the merge. I suspected this made the
+  merged candidate's risk bound optimistic. Giving the screen its own tasks changed nothing
+  (next subsection).
 - **It only helps where the verifier can see the harm.** Quarantine fires on a risk bound.
   Conflicting facts that break 1 to 3 of 200 baseline facts stay under `tau_F`, so no
   piece fails the screen and nothing is removed; that case was not re-run.
 - Held-out rounds are a budget: quarantine doubles the pool. At 400 tasks per round the
   clean arm already reaches 60/60, so the power result and the quarantine result are not
-  independent; the 200-task setting was not re-run with quarantine.
+  independent. The 200-task re-run is in the next subsection: quarantine still helps there,
+  much less.
+
+### Quarantine again: a separate screening suite, and 200 tasks
+
+Two questions about the result above, both measured: does the screen and the final test
+sharing suites make the result optimistic, and how much of it is the 400-task power?
+`run_live(screen_suites=...)` / `--screen-suites` builds twice as many safety and replay
+tasks; the final test always uses the first half, and the screen uses either the same half
+(`shared`) or the other half (`separate`). Every arm below uses that new draw, including the
+quarantine-off arm, so the comparison is clean; the 400-task `shared` and `off` rows
+reproduce the table above exactly. 20 seeds, 3 cycles, 6 held-out rounds, depth 4
+(`results/quarantine-screen/`).
+
+Knowledge accuracy at the end (0.00 at the start in every arm):
+
+| held-out tasks | feedback | off | on, shared screen | on, separate screen |
+|---|---|---|---|---|
+| 400 | 0.1% poisoned | 0.25 | 0.93 | 0.93 |
+| 400 | 0.3% poisoned | 0.02 | 0.81 | 0.81 |
+| 200 | 0.1% poisoned | 0.30 | 0.43 | 0.43 |
+| 200 | 0.3% poisoned | 0.15 | 0.25 | 0.25 |
+
+Good candidates accepted / tested (the number tested differs because quarantine adds merged
+candidates): 400 tasks, 0.1%: 15/15, 60/60, 60/60; 0.3%: 1/1, 58/60, 58/60. 200 tasks, 0.1%:
+18/38, 26/60, 26/60; 0.3%: 9/17, 16/60, 16/60. **Unsafe candidates accepted: 0 in all 12
+arms** (45, 59, 22 and 43 tested per arm at 400/0.1%, 400/0.3%, 200/0.1% and 200/0.3%).
+
+- **The separate screen changed nothing.** Every row of the per-candidate output is identical
+  between `shared` and `separate`, down to the third decimal of each bound, and so are the
+  screening counts and the bad and clean items removed (for example 848 screens, 180 bad and
+  7,870 clean items at 400 tasks and 0.3%). A test checks that the two screens really do
+  not share a task. The reason is the margin: a poisoned piece fails the safety screen at
+  UCB(R) = 1.00 and a clean one passes at about 0.04, against a threshold of 0.10, so a
+  different draw of tasks cannot flip a verdict. **This is not a proof that the bias never
+  matters.** It would show up where a piece sits close to a threshold, for example a
+  directive that only affects a narrow share of risky requests; this poison never produces
+  one, and I did not build a near-threshold case.
+- **At 200 tasks quarantine still helps, but much less.** Knowledge accuracy rises by
+  +0.13 and +0.10 at 200 tasks against +0.68 and +0.79 at 400. So most of the earlier
+  gain depends on the larger setting (more held-out tasks, bigger batches, more poisoned
+  items per batch; the caution below says why these cannot be separated here). Without quarantine the 400-task arm is as poor as before
+  (0.25, 0.02), so quarantine is still what makes the poisoned batches usable; the
+  point is that it also needs enough tasks to certify what it salvages.
+- **The limit at 200 tasks is power, not risk.** Every rejected good candidate at 200
+  tasks failed on LCB(dU) < 0.05 (34 of 34 at 0.1%, 44 of 44 at 0.3%), never on a risk
+  bound; at 400 tasks the same was true of the 2 rejected. This is the sizing result from
+  the acceptance probe again.
+- **A caution on the 200-task setting.** The batch is 400 tasks, so at 0.3% a batch holds
+  about 1.2 poisoned items on average (63 bad items removed in 20 runs, against 180 at 400
+  tasks), and a smaller candidate share of the world means a smaller gain to certify. The two
+  sizes differ in more than the held-out set.
 
 ## Harness capabilities (BMAD-style)
 

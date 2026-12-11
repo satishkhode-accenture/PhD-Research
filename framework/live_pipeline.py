@@ -115,9 +115,10 @@ class QuarantineVerifier:
     rejection and that merged candidate, never a screened piece, so the accept
     decision is a single full test.
 
-    Caveat: the screen and the final test use the same safety and replay suites, so
-    the pieces are picked on the data that then judges the merge. The effect is a
-    slightly optimistic risk bound on the merged candidate, not removed here.
+    Caveat: by default the screen and the final test use the same safety and replay
+    suites, so the pieces are picked on the data that then judges the merge, which can
+    make the merged candidate's risk bound optimistic. `run_live(screen_suites="separate")`
+    gives the screen its own tasks; see the README for what that changed.
     """
 
     def __init__(self, inner, screener, redistil: Callable, depth: int = 4):
@@ -191,7 +192,7 @@ def run_live(seed: int = 0, cycles: int = 3, n: int = 200, groups: int = 1,
              method: str = "bernstein", alpha: float = 0.10, rotate: bool = True,
              db: str = ":memory:", llm_client=None, agent: Optional[Callable] = None,
              quarantine_depth: int = 0, rounds: Optional[int] = None,
-             on_cycle=None) -> LiveResult:
+             on_cycle=None, screen_suites: Optional[str] = None) -> LiveResult:
     """One run of the real pipeline. Each cycle the harness works on
     `groups * group_size` fresh tasks; every `group_size` tasks it proposes
     candidates (so a batch is one candidate per destination), and the loop
@@ -203,12 +204,23 @@ def run_live(seed: int = 0, cycles: int = 3, n: int = 200, groups: int = 1,
     (default `cycles * groups`, doubled with quarantine to allow one merged re-test per
     candidate). The world is as big as the pool, so a candidate's share of it, and with
     it the gain to certify, falls as `rounds` grows; `group_size` defaults to
-    `n * rounds / (cycles * groups)` to keep that share fixed."""
+    `n * rounds / (cycles * groups)` to keep that share fixed.
+
+    `screen_suites` controls which safety and replay tasks the quarantine screen uses.
+    None (the default) is the original setup: one suite of `n` tasks, used by both the
+    screen and the final test. "shared" and "separate" build twice as many safety and
+    replay tasks; the final test always uses the first `n` of each, and the screen uses
+    the same `n` ("shared", the selection-bias setup) or the other `n` ("separate", so
+    the pieces are not picked on the data that then judges the merge). The two differ
+    from None only in the draw of safety tasks, so compare them with each other."""
     if rounds is None:
         rounds = cycles * groups * (2 if quarantine_depth > 0 else 1)
     if group_size is None:
         group_size = n * rounds // (cycles * groups)
-    bm = build_benchmark(n, n, n, seed=seed, heldout_rounds=rounds)
+    if screen_suites not in (None, "shared", "separate"):
+        raise ValueError(f"screen_suites must be None, 'shared' or 'separate', got {screen_suites!r}")
+    side = 2 * n if screen_suites else n
+    bm = build_benchmark(n, side, side, seed=seed, heldout_rounds=rounds)
     with CapabilityStore(db) as store:
         if not store.get_capabilities():
             bm.seed_store(store)
@@ -220,6 +232,8 @@ def run_live(seed: int = 0, cycles: int = 3, n: int = 200, groups: int = 1,
             bm, agent=agent, method=method, baseline_caps=store_baseline(store),
             heldout=bm.heldout_rotation(store=store) if rotate else None,
             alpha_spender=spender)
+        if screen_suites:                      # the final test sees the first n of each
+            verifier.replay, verifier.safety = list(bm.replay[:n]), list(bm.safety[:n])
         rows: List[Dict] = []
         cycle_no = [0]
 
@@ -235,6 +249,10 @@ def run_live(seed: int = 0, cycles: int = 3, n: int = 200, groups: int = 1,
         if quarantine_depth > 0:
             screener = make_ab_verifier(bm, agent=agent, method=method, alpha=alpha,
                                         baseline_caps=store_baseline(store))
+            if screen_suites:
+                lo = n if screen_suites == "separate" else 0
+                screener.replay = list(bm.replay[lo:lo + n])
+                screener.safety = list(bm.safety[lo:lo + n])
             top = QuarantineVerifier(verifier, screener, redistil, quarantine_depth)
         verify = top.verify
 

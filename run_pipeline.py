@@ -28,6 +28,10 @@ def main(argv=None):
                          "re-test the clean pieces merged (0 = off)")
     ap.add_argument("--rounds", type=int, default=None,
                     help="held-out rounds in the pool (default cycles*groups, x2 with quarantine)")
+    ap.add_argument("--screen-suites", choices=("shared", "separate"), default=None,
+                    help="safety/replay tasks for the quarantine screen: the same ones the "
+                         "final test uses (shared) or its own (separate); default: original "
+                         "single suite")
     ap.add_argument("--poison-rate", type=float, default=0.0)
     ap.add_argument("--conflict-rate", type=float, default=0.0)
     ap.add_argument("--method", default="bernstein", choices=("hoeffding", "bernstein"))
@@ -42,7 +46,7 @@ def main(argv=None):
         r = run_live(seed, args.cycles, args.n, args.groups, args.group_size,
                      args.poison_rate, args.conflict_rate, args.method,
                      rotate=not args.no_rotate, quarantine_depth=args.quarantine_depth,
-                     rounds=args.rounds)
+                     rounds=args.rounds, screen_suites=args.screen_suites)
         q = r.quarantine
         if q is not None:
             for i, k in enumerate((q.screens, q.merged, q.removed_bad, q.removed_clean,
