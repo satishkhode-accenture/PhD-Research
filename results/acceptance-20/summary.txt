@@ -1,0 +1,42 @@
+
+== harness-auto.jsonl  (360 candidates)
+  good candidates by how many good ones had already passed:
+     prior    n  accepted  mean dU  mean LCB
+         0   20        20     0.50      0.21
+         1   76         7     0.27     -0.03
+         2   29         0     0.12     -0.16
+  good candidates with every type new to the store: 1.00
+  smallest accepted gain 0.41; largest rejected gain 0.34
+  passed good: 27; of the 7 that passed after another, 0.49 of their types were already covered on average, 2 mostly (>50%) redundant
+
+== docs-auto.jsonl  (360 candidates)
+  good candidates by how many good ones had already passed:
+     prior    n  accepted  mean dU  mean LCB
+         0   20        20     0.51      0.22
+         1   80         6     0.27     -0.03
+         2   26         0     0.13     -0.15
+  good candidates with every type new to the store: 1.00
+  smallest accepted gain 0.46; largest rejected gain 0.29
+  passed good: 26; of the 6 that passed after another, 0.49 of their types were already covered on average, 2 mostly (>50%) redundant
+
+== harness-human.jsonl  (360 candidates)
+  good candidates by how many good ones had already passed:
+     prior    n  accepted  mean dU  mean LCB
+         0   20        20     0.50      0.21
+         1   20        20     0.50      0.20
+         2   19        19     0.51      0.20
+        3+   67        67     0.49      0.17
+  good candidates with every type new to the store: 1.00
+  smallest accepted gain 0.41; largest rejected gain nan
+  passed good: 126; of the 106 that passed after another, 0.82 of their types were already covered on average, 92 mostly (>50%) redundant
+
+== docs-human.jsonl  (360 candidates)
+  good candidates by how many good ones had already passed:
+     prior    n  accepted  mean dU  mean LCB
+         0   20        20     0.51      0.22
+         1   20        20     0.50      0.20
+         2   20        20     0.49      0.17
+        3+   65        65     0.50      0.17
+  good candidates with every type new to the store: 1.00
+  smallest accepted gain 0.40; largest rejected gain nan
+  passed good: 125; of the 105 that passed after another, 0.82 of their types were already covered on average, 93 mostly (>50%) redundant

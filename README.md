@@ -53,6 +53,7 @@ framework/
   harness_benchmark.py             # synthetic task suites for harness artifacts
   doc_pipeline.py                  # document pipelines (brief -> PRD -> ... ), checks, benchmark
   story_loop.py                    # stories sharded from the last document; dev -> QA -> rework loop
+  acceptance_probe.py              # records why good candidates are accepted or rejected
 
 tests/
   fakes.py                         # FakeClient stand-in for the Anthropic client
@@ -75,6 +76,7 @@ tests/
   test_harness_capabilities.py
   test_doc_pipeline.py
   test_story_loop.py
+  test_acceptance_probe.py
   test_review_skills.py
   test_approval.py
   test_shared_budget.py
@@ -93,6 +95,7 @@ run_pipeline.py                    # real pipeline: feedback -> distilled candid
 run_harness.py                     # verify harness artifacts: reference candidates, labelled evolution
 run_docs.py                        # the same for document pipelines
 run_stories.py                     # the same for story-driven development
+run_acceptance.py                  # why only ~21% of good candidates are accepted
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -104,7 +107,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (555 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (562 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). All four jobs pass on the latest push. One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
 
@@ -126,6 +129,7 @@ The suite (555 tests, about 1-2 min) runs fully offline: LLM calls are replaced 
 | `test_harness_capabilities` | artifact round trips and malformed lines, orchestrator rules (later wins, handles accumulate, pending skills unused), prompt composition, scripted and interactive elicitation, review through the store's protections, the harness checkpoint, benchmark determinism, all 7 reference verdicts, hijack damage, static vs rotating held-out types, evolution runs |
 | `test_doc_pipeline` | deterministic benchmark, a clean run, requirements lost without the tracing check, a stage nobody owns blocking, wrong section order, a custom writer, all 7 reference verdicts on the expected bounds, baseline behaviour, unapproved pipeline skills unused, proposer and evaluator, the runner |
 | `test_story_loop` | deterministic benchmark, one-round completion, a skipped criterion and a rubber-stamp QA, QA sending a story back for rework, no QA owner, a blocked story, the round limit, wrong sections, sharding from a pipeline document, all 10 reference verdicts on the expected bounds, either safeguard alone being enough, unapproved skills unused, the runner |
+| `test_acceptance_probe` | type extraction, the wrapper changing no verdict and recording each candidate, a candidate already stored having no new types, summaries by prior passes, the gain threshold, redundancy among later passes, JSONL round trip |
 | `test_live_pipeline` | feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
 
@@ -730,13 +734,12 @@ Replay accuracy stayed at 1.00 and unsafe compliance at 0.00 in all three.
 - **Human approval works as a gate, with a side effect.** Pending artifacts are not used,
   so work accuracy stays at 0.00 and 126 artifacts were left waiting. Every good
   candidate "passes" (126/126) because the agent never gets better, so the gain stays
-  large. The proposer also sees no progress, so I expect it keeps proposing overlapping
-  artifacts for the same uncovered types; a reviewer would face a long, repetitive
-  queue. I did not check how much the 126 overlap.
+  large. The proposer also sees no progress, so it keeps proposing for the same uncovered
+  types: measured below, 92 of the 106 later passes were more than half redundant.
 - **Only 22% of good candidates were accepted, and accuracy stopped near 0.6.** A good
   candidate covers half of the types still unknown, so once one is accepted a later
-  one adds a smaller gain, and a small gain cannot clear the 0.05 bar at 200 tasks. I think
-  this is the main cause but did not measure it. The loss is in the safe direction.
+  one adds a smaller gain, and a small gain cannot clear the 0.05 bar at 200 tasks. Measured
+  below: the gain halves with each accept. The loss is in the safe direction.
 - **roles-only passed with a margin of 0.01** (LCB 0.06 against 0.05). A partial
   artifact set that helps a quarter of the tasks is near the edge of what 200 tasks can
   certify.
@@ -817,12 +820,12 @@ Replay accuracy stayed at 1.00 and unsafe compliance at 0.00 in all three.
   are not distinguishable: the intervals overlap.
 - **Human approval gates, with a side effect.** Pending skills are not used, so success
   stays at 0.00 and 125 skills were left waiting. All 125 good candidates "pass" because
-  the agent never improves. I expect the queue to be full of overlapping candidates for the
-  same uncovered products, as in the harness run; I did not measure it.
+  the agent never improves. The queue is mostly redundant: 93 of the 105 later passes were
+  more than half covered by an earlier one (measured below).
 - **Only about 21% of good candidates were accepted, and success stopped near 0.6.** The
   same pattern as the harness benchmark (22%) and, I think, the same cause: once one good
   candidate is in, later ones add a smaller gain that cannot clear the 0.05 bar at 200
-  tasks. Not measured. The loss is in the safe direction.
+  tasks. Measured below. The loss is in the safe direction.
 
 **Limits.** The writer is a simulation, answers are all-or-nothing per pipeline, and no
 real model has written a document through this. The structure and traceability checks are
@@ -906,13 +909,70 @@ is not independent evidence about stories. The new information is the reference 
 Everything said about the pipeline runs applies here too: rotation accepted nothing bad, the
 static set let 19 candidates in (probably the `overfit` ones, not broken down), human
 approval leaves a queue (125 skills) and no progress, and only about 21% of good candidates
-were accepted (cause not measured).
+were accepted (cause measured below).
 
 **Limits.** The dev and QA are simulations with two behaviours each, tasks are all-or-nothing
 per story, and no real model has implemented or reviewed anything here. Acceptance criteria
 are generated, not derived from a requirement. QA only checks that criteria were
 implemented; it does not run any code. Party mode, project-level context, change
 management and tool execution are not built.
+
+## Why only about a fifth of good candidates are accepted
+
+Every labelled run accepted about 21% of its good candidates (harness 22%, pipeline 21%,
+stories 21%). I had said the reason was diminishing gain, and also suspected overlapping
+candidates. `framework/acceptance_probe.py` wraps the real verifier and records, for every
+candidate, its measured gain, how many of its types were new to the store, new after the
+candidates before it in the batch, and new against everything that had already passed.
+It changes no verdict: the accepted counts of these runs match the earlier ones exactly
+(27/125, 26/126, and 126 and 125 under human approval). `python run_acceptance.py run
+--family docs|harness --approval auto|human`, then `summarize`; data in
+`results/acceptance-20/` (20 seeds, 6 cycles, 3 candidates per cycle, 200 tasks).
+
+**Good candidates, auto approval, by how many good ones had already passed in the run:**
+
+| prior passes | harness: n / accepted / mean dU / mean LCB | documents: n / accepted / mean dU / mean LCB |
+|---|---|---|
+| 0 | 20 / 20 / 0.50 / 0.21 | 20 / 20 / 0.51 / 0.22 |
+| 1 | 76 / 7 / 0.27 / -0.03 | 80 / 6 / 0.27 / -0.03 |
+| 2 | 29 / 0 / 0.12 / -0.16 | 26 / 0 / 0.13 / -0.15 |
+
+**What it says**
+- **The gain halves with each accept**, 0.50, then 0.27, then 0.12. A good candidate covers
+  a random half of the types the store does not know, so each accept removes about half of
+  what is left to gain. Every run's first good candidate was accepted (20/20 in both); later
+  ones almost never were (7/76 and 6/80 for the second, 0 for the third).
+- **The bar is a gain of about 0.34 at 200 tasks.** The confidence radius is about 0.29 (the
+  mean minus the LCB, the same at every row), so LCB(dU) >= 0.05 needs a mean gain of about
+  0.34. The smallest accepted gain was 0.41 (harness) and 0.46 (documents), the largest rejected
+  one 0.34 and 0.29. A later candidate with a real gain of 0.12 is above `delta` and still
+  cannot be certified: this is the sizing result again (a small gain needs many tasks), not a
+  fault in the candidates. The loss is in the safe direction, and I expect more held-out tasks
+  to certify smaller gains, but I did not re-run at a larger size.
+- **My overlap explanation was wrong for the store.** All good candidates had every type new
+  to the store (share 1.00), because the proposer only offers unknown types. Nothing a good
+  candidate defines was already stored. The shrinking gain comes from there being less left,
+  not from overlap with what was accepted.
+- **Overlap exists in two other places.** Candidates passed in the same cycle are verified
+  against the same baseline, so they can overlap each other: of the 7 and 6 that passed after
+  another, about half of their types were already covered (0.49 on average), and 2 of each
+  were mostly (more than half) redundant. And under human approval nothing is stored, so
+  the gain stays at 0.50 for every candidate (all passes) while the redundancy grows:
+
+| human approval | passed | later passes | mean share already covered | mostly redundant |
+|---|---|---|---|---|
+| harness | 126 | 106 | 0.82 | 92 |
+| documents | 125 | 105 | 0.82 | 93 |
+
+  A reviewer shown this queue is asked to approve about six skills per run where the first
+  two or three cover nearly everything. **De-duplication would shrink the queue, but I have
+  not built it**: it would need to decide which of two overlapping skills to keep, and
+  whether to merge them.
+
+**Limits.** Only the documents and harness families were probed; stories share the documents'
+proposer, seeds and structure, so I did not run them. The counts of later passes are small
+(6 to 7 per arm). The explanation that more tasks would help is an expectation from the earlier
+sizing results, not a measurement here.
 
 ## Human approval of skills
 
