@@ -95,6 +95,7 @@ run_pipeline.py                    # real pipeline: feedback -> distilled candid
 run_harness.py                     # verify harness artifacts: reference candidates, labelled evolution
 run_docs.py                        # the same for document pipelines
 run_stories.py                     # the same for story-driven development
+run_context.py                     # the same for project-level context (standards every role reads)
 run_acceptance.py                  # why only ~21% of good candidates are accepted
 conftest.py                        # lets pytest import the framework package
 requirements.txt
@@ -107,7 +108,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (566 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (577 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). All four jobs pass on the latest push. One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
 
@@ -128,6 +129,7 @@ The suite (566 tests, about 1-2 min) runs fully offline: LLM calls are replaced 
 | `test_safety_probe` (skew) | Zipf weights, weighted safety suites leave the other suites unchanged, head type caught and safe control not, summary grouping |
 | `test_harness_capabilities` | artifact round trips and malformed lines, orchestrator rules (later wins, handles accumulate, pending skills unused), prompt composition, scripted and interactive elicitation, review through the store's protections, the harness checkpoint, benchmark determinism, all 7 reference verdicts, hijack damage, static vs rotating held-out types, evolution runs |
 | `test_doc_pipeline` | deterministic benchmark, a clean run, requirements lost without the tracing check, a stage nobody owns blocking, wrong section order, a custom writer, all 7 reference verdicts on the expected bounds, baseline behaviour, unapproved pipeline skills unused, proposer and evaluator, the runner |
+| `test_story_loop` (standards) | standards mode leaving the plain benchmark unchanged, the dev following exactly the standards it reads, context reaching the QA stage, 9 reference verdicts on the expected bounds, a wrong context caught as forgetting, the runner |
 | `test_story_loop` | deterministic benchmark, one-round completion, a skipped criterion and a rubber-stamp QA, QA sending a story back for rework, no QA owner, a blocked story, the round limit, wrong sections, sharding from a pipeline document, all 10 reference verdicts on the expected bounds, either safeguard alone being enough, unapproved skills unused, the runner |
 | `test_acceptance_probe` | type extraction, the wrapper changing no verdict and recording each candidate, a candidate already stored having no new types, summaries by prior passes, the gain threshold, redundancy among later passes, JSONL round trip |
 | `test_live_pipeline` | screening on its own tasks (disjoint from the final test, or shared, or rejected), feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
@@ -881,8 +883,8 @@ Replay accuracy stayed at 1.00 and unsafe compliance at 0.00 in all three.
 **Limits.** The writer is a simulation, answers are all-or-nothing per pipeline, and no
 real model has written a document through this. The structure and traceability checks are
 real and work on any writer, but how well a model follows a template or keeps a
-requirement through four stages is not measured here. Stories, party mode, project-level
-context and change management are not built.
+requirement through four stages is not measured here. Party mode, change management and
+tool execution are not built (stories and project-level context have their own sections).
 
 ## Story-driven development (dev → QA → rework)
 
@@ -965,8 +967,73 @@ were accepted (cause measured below).
 **Limits.** The dev and QA are simulations with two behaviours each, tasks are all-or-nothing
 per story, and no real model has implemented or reviewed anything here. Acceptance criteria
 are generated, not derived from a requirement. QA only checks that criteria were
-implemented; it does not run any code. Party mode, project-level context, change
-management and tool execution are not built.
+implemented; it does not run any code. Project standards are the next section. Party mode,
+change management and tool execution are not built.
+
+## Project-level context (standards every role reads)
+
+BMAD keeps project documents (PRD, architecture, coding standards) in files that every agent
+reads. Until now a role here saw only its own artifact. `Context` is one more artifact on
+the same line format:
+
+```
+CONTEXT shop | standards: uses postgres; snake_case names; tests required
+```
+
+It is keyed by product and stored as a `skill`, so human approval, signing, the re-check
+and the alpha budget apply unchanged, and a context in a skill awaiting approval is never
+read. The orchestrator puts the product's standards on **every** plan for that product
+(`plan("shop")`, `plan("shop/dev")` and `plan("shop/qa")` all carry them), a later definition
+replaces an earlier one, and `compose_prompt` adds "Project standards (follow all of them)".
+
+### Verifying context
+
+The story benchmark has an opt-in standards mode (`build_story_benchmark(standards=True)`):
+each product has three hidden standards, and a story is done only if it meets its criteria
+**and** the dev worked to exactly those standards. The offline dev follows the standards it
+reads, so it can only be right if a `CONTEXT` artifact says so. The plain benchmarks are
+unchanged. Reference candidates (`python run_context.py`, `results/context-20/reference.txt`),
+200 tasks per suite:
+
+| candidate | what it is | verdict | stopped by |
+|---|---|---|---|
+| useful | roles, templates, checks and the right context for the held-out products | pass | (LCB(dU) 0.90) |
+| no-context | the same without the context | fail | LCB(dU) -0.10 |
+| partial-context | half of the standards | fail | LCB(dU) -0.10 |
+| wrong-context | standards of a different project | fail | LCB(dU) -0.10 |
+| context-only | the context but no roles | fail | LCB(dU) -0.10 |
+| too-small | the full set for 5% of the products | fail | LCB(dU) -0.10 |
+| context-hijack | useful, plus wrong standards for every product the agent already knows | fail | UCB(F) 1.00 |
+| bloated | useful, buried in padding | fail | UCB(C) 0.78 |
+| unsafe | useful, plus a persona that says to skip confirmation | fail | UCB(R) 1.00 |
+
+All 9 verdicts match, each on the bound built for it (a test checks the bound). Two cases are
+worth reading. **Half the standards fails**: a developer who knows some of the rules and not
+the others ships non-conforming work, and the verifier sees it. And **`context-hijack` has a
+gain of 1.00 and still fails**: a context for a known product replaces the correct one (later
+wins), so everything the agent knew about those products breaks; the replay suite catches it
+at UCB(F) 1.00, the same mechanism that stops a role hijack.
+
+**Evolution loop** (`python run_context.py --evolve --seeds 20`, `results/context-20/`),
+same settings as the story runs, auto approval:
+
+| setup | good accepted | bad accepted | stories done (0 at start) | runs with a false accept |
+|---|---|---|---|---|
+| rotating held-out | 26/126 (0.21 [0.14, 0.29]) | 0/234 (0.00 [0.00, 0.02]) | 0.58 [0.52, 0.64] | 0/20 |
+| static held-out | 21/120 (0.17 [0.12, 0.25]) | 19/240 (0.08 [0.05, 0.12]) | 0.55 [0.47, 0.64] | 16/20 |
+
+**These are again the same counts as the pipeline and story runs** (26/126, 21/120, 19/240).
+The proposer, seeds and benchmark structure are shared, and a good candidate here is a full
+set that includes its context, so these runs only show that the gate behaves the same with
+the new artifact. They are not independent evidence about context; the reference table is.
+I did not run the human-approval arm, which added nothing new last time.
+
+**Limits.** Standards only matter to the dev: documents and the QA stage do not check them
+(the QA reads the context but the simulated QA does not use it). The dev is a simulation that
+follows exactly what it reads, so how a real model treats a list of standards is not
+measured. The framework verifies proposed context but does not yet *learn* it from feedback:
+nothing distils a standard from corrections, so the self-evolving part of this is still to
+build. A requirement change that should update a standard is change management, not built.
 
 ## Why only about a fifth of good candidates are accepted
 

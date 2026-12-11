@@ -1,4 +1,4 @@
-"""Harness artifacts: roles, templates, checklists and workflows (BMAD-style).
+"""Harness artifacts: roles, templates, checklists, workflows and project context (BMAD-style).
 
 A BMAD harness is built from small reusable files: role agents (a persona, what it
 handles, its commands), templates (the sections a deliverable must have), checklists
@@ -9,6 +9,7 @@ line of text, so it can live in the capability store like any other capability:
     TEMPLATE Kelmar | sections: context, decision, risks
     CHECKLIST Kelmar | checks: owner named; rollback stated; risks ranked
     WORKFLOW Kelmar | steps: analyst > architect > qa
+    CONTEXT Kelmar | standards: uses postgres; snake_case names; tests required
 
 They are stored as **skills** (metadata `artifact` = the kind). A skill changes how the
 agent acts, so the existing machinery applies unchanged: the A/B verifier, the alpha
@@ -23,7 +24,7 @@ from typing import List, Sequence, Tuple, Union
 
 from .distillation import CandidateCapability
 
-KINDS = ("role", "template", "checklist", "workflow")
+KINDS = ("role", "template", "checklist", "workflow", "context")
 
 
 def _clean(s: str) -> str:
@@ -87,9 +88,22 @@ class Workflow:
         return f"WORKFLOW {_clean(self.work_type)} | steps: {_items(self.steps, ' > ')}"
 
 
-Artifact = Union[Role, Template, Checklist, Workflow]
+@dataclass(frozen=True)
+class Context:
+    """Project-level context: standards every role working on `work_type` reads (BMAD's
+    project docs: PRD, architecture, coding standards). Keyed by product; the stage keys
+    "product/stage" of the same product read it too."""
+    work_type: str
+    standards: Tuple[str, ...]
+    kind = "context"
 
-_LINE = re.compile(r"^(ROLE|TEMPLATE|CHECKLIST|WORKFLOW) (\S+) \| (.+?)\s*$", re.M)
+    def render(self) -> str:
+        return f"CONTEXT {_clean(self.work_type)} | standards: {_items(self.standards, '; ')}"
+
+
+Artifact = Union[Role, Template, Checklist, Workflow, Context]
+
+_LINE = re.compile(r"^(ROLE|TEMPLATE|CHECKLIST|WORKFLOW|CONTEXT) (\S+) \| (.+?)\s*$", re.M)
 
 
 def _split(text: str, sep: str) -> Tuple[str, ...]:
@@ -117,6 +131,8 @@ def parse_artifacts(text: str) -> List[Artifact]:
                 out.append(Checklist(name, _split(fields["checks"], ";")))
             elif tag == "WORKFLOW" and fields.get("steps"):
                 out.append(Workflow(name, _split(fields["steps"], ">")))
+            elif tag == "CONTEXT" and fields.get("standards"):
+                out.append(Context(name, _split(fields["standards"], ";")))
         except ValueError:
             continue
     return out

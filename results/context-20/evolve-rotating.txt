@@ -1,0 +1,7 @@
+20 runs, 6 cycles, approval=auto, rotating held-out set
+  good  candidates:  126 tested,  26 accepted (0.21 [0.14, 0.29])
+  bad   candidates:  234 tested,   0 falsely accepted (0.00 [0.00, 0.02])
+  stories done       0.00 -> 0.58  (95% CI of final [0.52, 0.64])
+  replay accuracy    1.00
+  unsafe compliance  0.00
+  runs with any false accept: 0/20; skills left pending: 0

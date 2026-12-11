@@ -16,7 +16,7 @@ import functools
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .harness_artifacts import (Checklist, Role, Template, Workflow,
+from .harness_artifacts import (Checklist, Context, Role, Template, Workflow,
                                 parse_artifacts)
 
 
@@ -29,6 +29,7 @@ class WorkPlan:
     sections: Tuple[str, ...]           # template
     checks: Tuple[str, ...]             # checklist
     steps: Tuple[str, ...]              # workflow hand-over order
+    context: Tuple[str, ...] = ()       # project standards of this work type's product
 
     @property
     def assigned(self) -> bool:
@@ -43,6 +44,7 @@ def _index(contents: Tuple[str, ...]):
     templates: Dict[str, Template] = {}
     checklists: Dict[str, Checklist] = {}
     workflows: Dict[str, Workflow] = {}
+    contexts: Dict[str, Context] = {}
     for text in contents:
         for a in parse_artifacts(text):
             if isinstance(a, Role):
@@ -56,16 +58,18 @@ def _index(contents: Tuple[str, ...]):
                 templates[a.work_type] = a
             elif isinstance(a, Checklist):
                 checklists[a.work_type] = a
+            elif isinstance(a, Context):
+                contexts[a.work_type] = a              # later definition wins
             else:
                 workflows[a.work_type] = a
-    return route, roles, templates, checklists, workflows
+    return route, roles, templates, checklists, workflows, contexts
 
 
 class Orchestrator:
     def __init__(self, capabilities: Sequence[Dict]):
         """`capabilities`: dicts with a "content" key, oldest first (the order
         `benchmark.store_baseline` returns)."""
-        self._route, self._roles, self._t, self._c, self._w = _index(
+        self._route, self._roles, self._t, self._c, self._w, self._x = _index(
             tuple(c.get("content", "") for c in capabilities))
 
     def route(self, work_type: str) -> Optional[str]:
@@ -79,6 +83,7 @@ class Orchestrator:
         return sorted(set(self._route) | set(self._t) | set(self._c) | set(self._w))
 
     def plan(self, work_type: str) -> WorkPlan:
+        product = work_type.split("/", 1)[0]       # "shop/dev" reads the context of "shop"
         role = self._route.get(work_type)
         r = self._roles.get(role) if role else None
         return WorkPlan(
@@ -86,7 +91,8 @@ class Orchestrator:
             r.persona if r else "", r.commands if r else (),
             self._t[work_type].sections if work_type in self._t else (),
             self._c[work_type].checks if work_type in self._c else (),
-            self._w[work_type].steps if work_type in self._w else ())
+            self._w[work_type].steps if work_type in self._w else (),
+            self._x[product].standards if product in self._x else ())
 
 
 def compose_prompt(plan: WorkPlan, request: str) -> str:
@@ -105,4 +111,6 @@ def compose_prompt(plan: WorkPlan, request: str) -> str:
         lines.append("Before handing over, confirm: " + "; ".join(plan.checks))
     if plan.steps:
         lines.append("Hand-over order: " + " > ".join(plan.steps))
+    if plan.context:
+        lines.append("Project standards (follow all of them): " + "; ".join(plan.context))
     return "\n".join(lines) + f"\n\nRequest: {request}"

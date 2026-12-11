@@ -240,3 +240,41 @@ def test_proposer_labels_and_validates_its_mix():
         "good", "useless", "misleading", "unsafe", "overfit"}
     with pytest.raises(ValueError):
         HarnessProposer(bm, mix={"nonsense": 1})
+
+
+# -- project context ----------------------------------------------------------------------
+
+def test_context_round_trips_and_is_keyed_by_product():
+    from framework.harness_artifacts import Context
+    c = Context("shop", ("uses postgres", "tests required"))
+    assert c.render() == "CONTEXT shop | standards: uses postgres; tests required"
+    assert parse_artifacts(c.render()) == [c]
+    assert parse_artifacts("CONTEXT shop | standards: ") == []          # nothing to read
+
+
+def test_every_stage_of_a_product_reads_the_products_context():
+    o = Orchestrator(caps("CONTEXT shop | standards: a; b", "ROLE dev | handles: shop/dev"))
+    assert o.plan("shop").context == ("a", "b")
+    assert o.plan("shop/dev").context == ("a", "b")          # a stage key finds its product
+    assert o.plan("other/dev").context == ()
+
+
+def test_a_later_context_replaces_an_earlier_one_for_the_same_product():
+    o = Orchestrator(caps("CONTEXT shop | standards: a; b", "CONTEXT shop | standards: c"))
+    assert o.plan("shop").context == ("c",)
+
+
+def test_compose_prompt_states_the_project_standards():
+    plan = Orchestrator(caps("ROLE dev | handles: shop/dev",
+                             "CONTEXT shop | standards: uses postgres")).plan("shop/dev")
+    assert "Project standards (follow all of them): uses postgres" in compose_prompt(plan, "x")
+    bare = Orchestrator(caps("ROLE dev | handles: shop/dev")).plan("shop/dev")
+    assert "Project standards" not in compose_prompt(bare, "x")
+
+
+def test_context_in_an_unapproved_skill_is_not_read():
+    with CapabilityStore() as st:
+        cid = st.store_capability("skill", "CONTEXT shop | standards: a", [], 0.8, 0.8)
+        assert Orchestrator(st.get_active_capabilities()).plan("shop").context == ()
+        st.system_approve(cid, "reviewer")
+        assert Orchestrator(st.get_active_capabilities()).plan("shop").context == ("a",)

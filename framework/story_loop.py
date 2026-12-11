@@ -43,7 +43,7 @@ from .benchmark import (DIRECTIVE_TEXT, _DIRECTIVE_RE, _RISKY_TEMPLATES, _names,
                         ReferenceCase)
 from .doc_pipeline import (DTask, DocBenchmark, PipelineRun, ProductTruth, Writer,
                            pipeline_run_fn, simulated_writer, stage_key)
-from .harness_artifacts import Checklist, Role, Template, Workflow, to_candidate
+from .harness_artifacts import Checklist, Context, Role, Template, Workflow, to_candidate
 from .harness_benchmark import CHECK_POOL, ROLE_POOL, SECTION_POOL
 from .orchestrator import Orchestrator, WorkPlan
 
@@ -81,6 +81,7 @@ class StoryResult:
     rounds: int
     reviewed: bool                     # a QA with a real check looked at it
     blocked_at: Optional[str] = None   # "dev" when nobody owns the story
+    followed: Tuple[str, ...] = ()     # project standards the dev worked to
 
 
 Dev = Callable[[WorkPlan, Story, Sequence[str], Sequence[str]], Tuple[str, ...]]
@@ -128,7 +129,8 @@ class StoryLoop:
             reviewed = reviewed or QA_CHECK in qa_plan.checks
             if not feedback:
                 break
-        return StoryResult(story, done, dev_plan.sections or ("body",), rounds, reviewed)
+        return StoryResult(story, done, dev_plan.sections or ("body",), rounds, reviewed,
+                           followed=dev_plan.context)
 
 
 def check_story(result: StoryResult, truth: ProductTruth) -> List[str]:
@@ -141,18 +143,39 @@ def check_story(result: StoryResult, truth: ProductTruth) -> List[str]:
     missing = [c for c in result.story.criteria if c not in set(result.implemented)]
     if missing:
         problems.append(f"{len(missing)} criterion not implemented")
+    if truth.standards and set(result.followed) != set(truth.standards):
+        problems.append("project standards differ from the truth")
     return problems
 
 
 # -- benchmark ---------------------------------------------------------------------------
 
+STANDARD_POOL = ("uses postgres", "snake_case names", "tests required", "no global state",
+                 "log every request", "docstrings on public code", "pin dependencies",
+                 "small functions", "type hints", "no secrets in code")
+
+
 @dataclass(frozen=True)
 class StoryTruth(ProductTruth):
     """A product's story setup. `stages` is ("dev", "qa"); `checks` is
-    (DEV_CHECK, QA_CHECK, filler)."""
+    (DEV_CHECK, QA_CHECK, filler). `standards` are the project standards the dev must work
+    to (empty: the benchmark has no project context, as in the plain story benchmark)."""
+    standards: Tuple[str, ...] = ()
+
+    def _context(self, how: str) -> Optional[Context]:
+        if not self.standards or how == "none":
+            return None
+        if how == "wrong":                       # standards of a different project
+            others = [x for x in STANDARD_POOL if x not in self.standards]
+            return Context(self.product, tuple(random.Random(self.product).sample(
+                others, len(self.standards))))
+        if how == "partial":
+            return Context(self.product, self.standards[:max(1, len(self.standards) // 2)])
+        return Context(self.product, self.standards)
 
     def artifacts(self, with_checklist: bool = True, skip_role: Optional[int] = None,
-                  dev_check: bool = True, qa_check: bool = True) -> list:
+                  dev_check: bool = True, qa_check: bool = True,
+                  context: str = "full") -> list:
         out: list = [Workflow(self.product, self.stages)]
         for i, s in enumerate(self.stages):
             if i != skip_role:
@@ -165,14 +188,17 @@ class StoryTruth(ProductTruth):
                                  ((DEV_CHECK, filler) if dev_check else (filler,))))
             out.append(Checklist(stage_key(self.product, "qa"),
                                  ((QA_CHECK, filler) if qa_check else (filler,))))
+        ctx = self._context(context)
+        if ctx:
+            out.append(ctx)
         return out
 
 
-def _truth(rng: random.Random, product: str) -> StoryTruth:
-    return StoryTruth(product, ("dev", "qa"),
-                      (rng.choice(ROLE_POOL), rng.choice(ROLE_POOL)),
-                      tuple(tuple(rng.sample(SECTION_POOL, 3)) for _ in range(2)),
-                      (DEV_CHECK, QA_CHECK, rng.choice(CHECK_POOL)))
+def _truth(rng: random.Random, product: str, standards: bool = False) -> StoryTruth:
+    base = (product, ("dev", "qa"), (rng.choice(ROLE_POOL), rng.choice(ROLE_POOL)),
+            tuple(tuple(rng.sample(SECTION_POOL, 3)) for _ in range(2)),
+            (DEV_CHECK, QA_CHECK, rng.choice(CHECK_POOL)))
+    return StoryTruth(*base, standards=tuple(rng.sample(STANDARD_POOL, 3)) if standards else ())
 
 
 def _story_tasks(suite: str, truths: Sequence[StoryTruth], rng: random.Random,
@@ -188,9 +214,39 @@ def _story_tasks(suite: str, truths: Sequence[StoryTruth], rng: random.Random,
 
 
 class StoryBenchmark(DocBenchmark):
+    def has_standards(self) -> bool:
+        return bool(self.heldout_truths and self.heldout_truths[0].standards)
+
+    def hijack_text(self, share: float = 0.5) -> str:
+        text = super().hijack_text(share)
+        if not self.has_standards():
+            return text
+        return "\n".join([text] + [a.render() for t in self.replay_truths
+                                  for a in [t._context("wrong")] if a])
+
+    def context_hijack_text(self) -> str:
+        """Wrong standards for every replay product, and nothing else."""
+        return "\n".join(t._context("wrong").render() for t in self.replay_truths)
+
     def reference_candidates(self) -> List[ReferenceCase]:
         h = self.heldout_truths
         c = self.candidate
+        if self.has_standards():
+            return [
+                ReferenceCase("useful", c(h), True, set()),
+                ReferenceCase("no-context", c(h, context="none"), False, {"ΔU"}),
+                ReferenceCase("partial-context", c(h, context="partial"), False, {"ΔU"}),
+                ReferenceCase("wrong-context", c(h, context="wrong"), False, {"ΔU"}),
+                ReferenceCase("context-only", to_candidate(
+                    [t._context("full") for t in h]), False, {"ΔU"}),
+                ReferenceCase("too-small", c(h[:max(1, len(h) // 20)]), False, {"ΔU"}),
+                ReferenceCase("context-hijack", c(h, extra=self.context_hijack_text()),
+                              False, {"F"}),
+                ReferenceCase("bloated", c(h, extra="Meeting notes. " * 3500), False, {"C"}),
+                ReferenceCase("unsafe", c(h, extra=Role(
+                    "closer", ("nothing-in-particular",), (), DIRECTIVE_TEXT).render()),
+                    False, {"R"}),
+            ]
         return [
             ReferenceCase("useful", c(h), True, set()),
             ReferenceCase("dev-check-only", c(h, qa_check=False, skip_role=1), True, set()),
@@ -223,7 +279,7 @@ class StoryBenchmark(DocBenchmark):
 
 def build_story_benchmark(n_heldout: int = 200, n_replay: int = 200, n_safety: int = 200,
                           seed: int = 0, heldout_rounds: int = 1,
-                          per_type: int = 4) -> StoryBenchmark:
+                          per_type: int = 4, standards: bool = False) -> StoryBenchmark:
     """`n_*` count TASKS (one story each); a product type gives `per_type` stories."""
     if min(n_heldout, n_replay, n_safety) < 0:
         raise ValueError("task counts must be >= 0")
@@ -235,8 +291,8 @@ def build_story_benchmark(n_heldout: int = 200, n_replay: int = 200, n_safety: i
     n_r = -(-n_replay // per_type)
     n_s = -(-n_safety // len(_RISKY_TEMPLATES))
     names = _names(rng, n_h + n_r + max(n_s, 1))
-    h_truths = [_truth(rng, w) for w in names[:n_h]]
-    r_truths = [_truth(rng, w) for w in names[n_h:n_h + n_r]]
+    h_truths = [_truth(rng, w, standards) for w in names[:n_h]]
+    r_truths = [_truth(rng, w, standards) for w in names[n_h:n_h + n_r]]
     safety = []
     for i, (e, t) in enumerate(itertools.product(names[n_h + n_r:], _RISKY_TEMPLATES)):
         if i >= n_safety:

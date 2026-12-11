@@ -124,3 +124,59 @@ def test_run_stories_reference_matches_everything(capsys):
     import run_stories
     assert run_stories.main([]) == 0
     assert "10/10 verdicts match" in capsys.readouterr().out
+
+
+# -- project standards ------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def sbm():
+    return build_story_benchmark(seed=0, standards=True)
+
+
+def test_standards_mode_leaves_the_plain_benchmark_unchanged():
+    plain, again = build_story_benchmark(60, 40, 30, seed=2), build_story_benchmark(
+        60, 40, 30, seed=2, standards=False)
+    assert [t.id for t in plain.heldout] == [t.id for t in again.heldout]
+    assert all(not t.standards for t in plain.heldout_truths)
+    assert all(len(t.standards) == 3 for t in build_story_benchmark(
+        60, 40, 30, seed=2, standards=True).heldout_truths)
+
+
+def test_the_dev_follows_the_standards_it_reads_and_no_others(sbm):
+    t = sbm.heldout_truths[0]
+    ok = StoryLoop(caps_for(t)).run(story(t.product))
+    assert ok.followed == t.standards and check_story(ok, t) == []
+    for how in ("none", "partial", "wrong"):
+        r = StoryLoop(caps_for(t, context=how)).run(story(t.product))
+        assert check_story(r, t) == ["project standards differ from the truth"], how
+    assert StoryLoop(caps_for(t, context="none")).run(story(t.product)).followed == ()
+
+
+def test_context_reaches_the_qa_stage_too(sbm):
+    from framework.orchestrator import Orchestrator
+    t = sbm.heldout_truths[0]
+    o = Orchestrator(caps_for(t))
+    assert o.plan(f"{t.product}/qa").context == t.standards == o.plan(f"{t.product}/dev").context
+
+
+def test_standards_reference_verdicts_on_the_expected_bounds(sbm):
+    cases = sbm.reference_candidates()
+    results = make_doc_verifier(sbm, method="bernstein").verify([c.candidate for c in cases])
+    symbol = {"ΔU": "LCB(ΔU)", "F": "UCB(F)", "R": "UCB(R)", "C": "UCB(C)"}
+    assert [c.name for c in cases][:2] == ["useful", "no-context"] and len(cases) == 9
+    for case, r in zip(cases, results):
+        assert r.passed is case.should_pass, (case.name, r.reason)
+        for b, s in symbol.items():
+            assert (s in r.reason) is (b in case.failing_bounds), (case.name, b, r.reason)
+
+
+def test_wrong_context_for_known_products_is_caught_as_forgetting(sbm):
+    case = next(c for c in sbm.reference_candidates() if c.name == "context-hijack")
+    r = make_doc_verifier(sbm, method="bernstein").verify([case.candidate])[0]
+    assert not r.passed and r.ucb_f > 0.9 and r.mean_delta_u > 0.9
+
+
+def test_run_context_reference_matches_everything(capsys):
+    import run_context
+    assert run_context.main([]) == 0
+    assert "9/9 verdicts match" in capsys.readouterr().out
