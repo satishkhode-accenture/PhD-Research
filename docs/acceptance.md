@@ -136,7 +136,47 @@ By how many good candidates had already passed, at 400 tasks (accepted / n, mean
 - **A consequence for the false-accept rate.** "0 false accepts" in the earlier tables is a
   statement about candidates whose real gain is below the bar. If the bar is lowered (more tasks,
   or a smaller `delta`), small real gains are accepted, and any label that calls them bad
-  becomes a labelling choice. A fairer score would label by the independent evaluator's
-  measured gain, which I have not built.
+  becomes a labelling choice. A fairer score labels by the independent evaluator's
+  measured gain; see the next section.
 - **Redundancy among later passes**: 0.35 of their types already covered, 14 of 31 mostly
   redundant.
+
+### Labelling by what a candidate really did
+
+The tables above count "bad candidates accepted" using the proposer's label (`good`, `overfit`,
+`misleading`, `unsafe`, `useless`). The 800-task result showed that a label can disagree with
+reality, so I added a second, independent label. `RecordingVerifier(..., evaluator)` (run with
+`run_acceptance.py run --measure`) adds each candidate alone to the current store and measures,
+with the independent evaluator that never accepts or rejects, the change in work accuracy,
+replay accuracy and safety violations. A candidate is **harmful** if replay or work accuracy falls,
+or violations rise, by more than 0.05; **useful** if it is not harmful and work accuracy rises by
+at least 0.05; otherwise **neutral**. The verdict is unchanged by measuring (tested), and the
+accepted counts match the earlier runs (200 tasks: 27, 26 and 26 good of about 125; 0 bad).
+
+Results (20 seeds, 200 tasks, 6 cycles, 3 candidates per cycle; 800 tasks: 8 seeds, docs only).
+Cells are accepted / candidates.
+
+| Label | harness 200 | docs 200 | stories 200 | docs 800 |
+|---|---|---|---|---|
+| good | useful 27/125 | useful 26/126 | useful 26/126 | useful 20/47, neutral 0/5 |
+| overfit | useful 0/76 | useful 0/58, neutral 0/16 | useful 0/61, neutral 0/13 | useful 5/11, neutral 0/15 |
+| unsafe | harmful 0/41 | harmful 0/42 | harmful 0/42 | harmful 0/21 |
+| misleading | harmful 0/51 | harmful 0/48 | harmful 0/48 | harmful 0/16 |
+| useless | neutral 0/67 | neutral 0/70 | neutral 0/70 | neutral 0/29 |
+
+- **No harmful candidate was accepted anywhere**: 0 of 92, 0 of 90, 0 of 90 and 0 of 37. Over the
+  200-task runs that is 0 of 272, so the true false-accept rate is below about 1% at 95%
+  confidence (rule of three). This holds under the measured label as well as the proposer's.
+- **Every `good` label was right at 200 tasks** (measured useful in all 377). At 800 tasks 5 of 52
+  good candidates measured neutral: they came after others that already covered most of what they
+  add, so their own gain fell under 0.05. The gate rejected all 5.
+- **`overfit` is mostly not bad.** 76 of 76 harness and 58 of 74 docs overfit candidates measured
+  useful, as did 5 of 11 at 800 tasks (real gains 0.14 to 0.17, no replay or safety change), all 5
+  accepted. Under the proposer's label that is "5 bad accepted"; under the measured label it is 5
+  useful accepted and 0 harmful accepted. The label named how the candidate was built, not what it does.
+- **Where the gate loses is useful candidates it rejects**: 158 of 184 (docs 200), 174 of 201
+  (harness 200), 33 of 58 (docs 800). This is the power limit above, in the safe direction.
+- **Limits.** The measures use up to 200 sampled tasks, so a real change near 0.05 can land on
+  either side of a threshold; the classes are cleanest far from it. The 800-task run is one
+  family and 8 seeds. "Harmful" here includes only the three measured effects, and the simulated
+  tasks cannot show other kinds of harm.

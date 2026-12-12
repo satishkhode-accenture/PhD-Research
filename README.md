@@ -55,7 +55,7 @@ the safe direction. Details, caveats and the exact commands are in the linked do
 | Learning context from corrections | clean corrections, support 2: stories done 1.00; one story per product: 0.00; 20% noise, support 3: 0.88; a systematically wrong reviewer: 0.56 | [harness-capabilities](docs/harness-capabilities.md) |
 | Change management | 8 of 8 reference verdicts; a manager missing one check is accepted because it handles every "modify" | [harness-capabilities](docs/harness-capabilities.md) |
 | Why only about a fifth of good candidates pass | the gain halves with each accept; the bar is about 0.34 at 200 tasks, 0.22 at 400, 0.15 at 800 (acceptance 21%, 37%, 40%) | [acceptance](docs/acceptance.md) |
-| Held-out rotation vs a fixed set | a fixed set accepts overfit candidates (8 to 9% of the bad candidates); rotation reports their real gain instead. At 800 tasks rotation accepts them too, and they are partly useful, not harmful | [acceptance](docs/acceptance.md) |
+| Held-out rotation vs a fixed set | a fixed set accepts overfit candidates (8 to 9% of the bad candidates); rotation reports their real gain instead. At 800 tasks rotation accepts them too, and they are partly useful, not harmful ; labelled by measured effect, 0 harmful candidates were accepted in 4 runs (0 of 272 at 200 tasks), and most `overfit` candidates are useful | [acceptance](docs/acceptance.md) |
 
 Two cautions that apply to the whole table. The evolution runs for pipelines, stories, context and
 change handling give nearly identical counts because they share a proposer and structure, so only
