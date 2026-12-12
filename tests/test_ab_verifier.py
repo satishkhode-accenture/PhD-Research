@@ -309,3 +309,28 @@ def test_min_samples_respects_alpha_multiplicity_and_validation():
         min_samples_for_bound(0.0)
     with pytest.raises(ValueError):
         min_samples_for_bound(0.1, method="magic")
+
+
+def test_alpha_weights_default_is_the_equal_quarters_split():
+    base = make().verify([cand()])[0]
+    same = make(alpha_weights=(0.25, 0.25, 0.25, 0.25)).verify([cand()])[0]
+    assert (base.lcb_delta_u, base.ucb_f, base.ucb_r) == (same.lcb_delta_u, same.ucb_f, same.ucb_r)
+
+
+def test_giving_delta_u_more_alpha_tightens_it_and_loosens_the_risk_bounds():
+    eq = make().verify([cand()])[0]
+    w = make(alpha_weights=(0.7, 0.1, 0.1, 0.1)).verify([cand()])[0]
+    assert w.lcb_delta_u > eq.lcb_delta_u
+    assert w.ucb_f > eq.ucb_f and w.ucb_r > eq.ucb_r and w.ucb_c > eq.ucb_c
+
+
+@pytest.mark.parametrize("bad", [(0.5, 0.5), (0.7, 0.1, 0.1, 0.2), (1.0, 0.0, 0.0, 0.0),
+                                 (0.7, 0.1, 0.1, -0.1)])
+def test_alpha_weights_must_be_four_positive_numbers_summing_to_one(bad):
+    with pytest.raises(ValueError):
+        make(alpha_weights=bad)
+
+
+def test_alpha_weights_need_the_multiplicity_correction():
+    with pytest.raises(ValueError):
+        make(alpha_weights=(0.7, 0.1, 0.1, 0.1), correct_multiplicity=False)

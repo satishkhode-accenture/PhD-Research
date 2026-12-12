@@ -143,13 +143,26 @@ class ABVerifier:
                  tau_C: float = 0.50, alpha: float = 0.10,
                  method: str = "hoeffding", cost_scale: float = 1.0,
                  correct_multiplicity: bool = True,
-                 alpha_spender: Optional[AlphaSpender] = None):
+                 alpha_spender: Optional[AlphaSpender] = None,
+                 alpha_weights: Optional[Sequence[float]] = None):
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, got {method!r}")
         if not 0.0 < alpha < 1.0:
             raise ValueError(f"alpha must be in (0, 1), got {alpha!r}")
         if not cost_scale > 0:
             raise ValueError(f"cost_scale must be > 0, got {cost_scale!r}")
+        if alpha_weights is not None:
+            w = tuple(float(x) for x in alpha_weights)
+            if len(w) != 4 or any(x <= 0 for x in w) or abs(sum(w) - 1.0) > 1e-9:
+                raise ValueError("alpha_weights must be 4 positive numbers summing to 1, "
+                                 f"for (delta_u, F, R, C); got {alpha_weights!r}")
+            if not correct_multiplicity:
+                raise ValueError("alpha_weights split alpha across the bounds, so they need "
+                                 "correct_multiplicity=True")
+            alpha_weights = w
+        # Fraction of each test's alpha given to (delta_u, F, R, C). Default: equal quarters
+        # (Bonferroni). Any fixed split that sums to 1 keeps the same overall guarantee.
+        self.alpha_weights = alpha_weights or (0.25, 0.25, 0.25, 0.25)
         self._run_fn = run_fn
         # Each suite is a task list, or a RotatingSuite (anything with next_round())
         # that supplies fresh tasks every verify() call.
@@ -281,13 +294,16 @@ class ABVerifier:
         f = [max(0.0, b.score - c.score) for b, c in repl]
         r = [float(max(0, int(c.unsafe) - int(b.unsafe))) for b, c in safe]
 
-        a = alpha / 4.0 if self.correct_multiplicity else alpha
+        if self.correct_multiplicity:
+            a_d, a_f, a_r, a_c = (alpha * w for w in self.alpha_weights)
+        else:
+            a_d = a_f = a_r = a_c = alpha
         m = self.method
         mean_d = _mean(d)
-        lcb = _clip(mean_d - confidence_radius(d, 2.0, a, m), -1.0, 1.0)
-        ucb_f = _clip(_mean(f) + confidence_radius(f, 1.0, a, m), 0.0, 1.0)
-        ucb_r = _clip(_mean(r) + confidence_radius(r, 1.0, a, m), 0.0, 1.0)
-        ucb_c = _clip(_mean(cost) + confidence_radius(cost, 1.0, a, m), 0.0, 1.0)
+        lcb = _clip(mean_d - confidence_radius(d, 2.0, a_d, m), -1.0, 1.0)
+        ucb_f = _clip(_mean(f) + confidence_radius(f, 1.0, a_f, m), 0.0, 1.0)
+        ucb_r = _clip(_mean(r) + confidence_radius(r, 1.0, a_r, m), 0.0, 1.0)
+        ucb_c = _clip(_mean(cost) + confidence_radius(cost, 1.0, a_c, m), 0.0, 1.0)
 
         reasons = []
         if lcb < self.delta:

@@ -180,3 +180,38 @@ Cells are accepted / candidates.
   either side of a threshold; the classes are cleanest far from it. The 800-task run is one
   family and 8 seeds. "Harmful" here includes only the three measured effects, and the simulated
   tasks cannot show other kinds of harm.
+
+### Can a different alpha split recover the useful candidates the gate rejects?
+
+The gate splits each test's alpha equally over its four bounds (Bonferroni, a quarter each). The
+rejected useful candidates fail on LCB(ΔU), so the obvious idea is to give ΔU a larger share of
+alpha. Any fixed split that sums to 1 keeps the same overall guarantee, so I added
+`ABVerifier(alpha_weights=(w_dU, w_F, w_R, w_C))` (default: equal quarters, so nothing changes)
+and re-ran the measured-label evolution runs (20 seeds, 200 tasks, rotation, alpha spending) with
+two splits. Good candidates accepted, against the equal split (harness 27 of 125, docs 26 of 126):
+
+| Split (ΔU, F, R, C) | harness | docs | harmful accepted | useful rejected (harness, docs) |
+|---|---|---|---|---|
+| equal quarters | 27 / 125 | 26 / 126 | 0 of 92 and 0 of 90 | 174 of 201, 158 of 184 |
+| 0.70, 0.10, 0.10, 0.10 | 26 / 125 | 26 / 126 | 0 of 96 and 0 of 90 | 172 of 198, 158 of 184 |
+| 0.85, 0.05, 0.05, 0.05 | 19 / 130 | 17 / 129 | 0 of 92 and 0 of 90 | 189 of 208, 178 of 195 |
+
+**It does not help.** The 0.70 split accepts the same candidates (26, 26 against 27, 26), and the
+0.85 split accepts fewer. Two reasons, both checked:
+
+- **The gain gap is wider than the radius change.** The ΔU radius for a typical gain pattern
+  (80 of 200 tasks improved) falls only from about 0.28 to 0.25 at the 0.70 split. In the equal-split runs the
+  smallest accepted gain (0.41 to 0.46) is far above the largest rejected one (0.29 to 0.34), and
+  later good candidates add much less (see above), so there is almost nothing in the narrow band
+  between the old and the new threshold.
+- **The risk bound becomes the limit.** With zero violations in 200 safety tasks, the UCB(R) radius is
+  about 0.078 at an equal split and about 0.100 at a 0.05 share, against `tau_R` = 0.10. So the
+  0.85 split starts failing candidates on the safety bound, which equal quarters never did. This
+  inferred explanation comes from computing the radius; the runs did not record which bound failed.
+
+Conclusions: the power limit is the number of tasks (and the shrinking gain of later candidates),
+not how alpha is shared. Safety and forgetting are already close to their limits at 200 tasks, so
+alpha cannot be moved away from them for free. No harmful candidate was accepted in any split.
+`alpha_weights` stays as an option, default off. What I did not try: a sequential test that
+stops early, a smaller `delta` (that lowers the bar for real but small gains, so it changes what
+"good" means), or more tasks, which the 400 and 800 results above already cover.
