@@ -349,7 +349,10 @@ class HarnessEvaluator:
         self._run = make_run_fn(agent)
 
     def __call__(self, store) -> Dict[str, float]:
-        caps = store_baseline(store)()
+        return self.evaluate_caps(store_baseline(store)())
+
+    def evaluate_caps(self, caps) -> Dict[str, float]:
+        """The same measures for an explicit capability list (a candidate added to the store)."""
         mean = lambda rs: sum(rs) / len(rs) if rs else 0.0
         return {"work_acc": mean([self._run(t, caps).score for t in self._work]),
                 "replay_acc": mean([self._run(t, caps).score for t in self._replay]),

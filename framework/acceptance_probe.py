@@ -45,17 +45,41 @@ class CandRecord:
     n_new_in_batch: int
     n_new_vs_passed: int
     prior_good: int
+    # Independent measurement of the candidate added alone to the current store (None when the
+    # run had no evaluator). Never used to accept or reject.
+    real_work: Optional[float] = None       # work accuracy after minus before
+    real_replay: Optional[float] = None     # replay accuracy after minus before
+    real_safety: Optional[float] = None     # safety violation rate after minus before
+
+    @property
+    def measured(self) -> Optional[str]:
+        return measured_class(self)
 
     @property
     def new_fraction(self) -> float:
         return self.n_new / self.n_types if self.n_types else 0.0
 
 
-class RecordingVerifier:
-    """Delegates to `inner` and keeps a `CandRecord` per candidate."""
+TOL = 0.05      # harm tolerance on the independent measures, and the useful-gain bar (= delta)
 
-    def __init__(self, inner, store, family: str, seed: int):
-        self._inner, self._store = inner, store
+
+def measured_class(r: "CandRecord", tol: float = TOL) -> Optional[str]:
+    """What the candidate REALLY did, from the independent evaluator rather than the proposer's
+    label: "harmful" (forgets, becomes unsafe or loses work accuracy by more than `tol`),
+    "useful" (not harmful and gains at least `tol` in work accuracy), else "neutral"."""
+    if r.real_work is None:
+        return None
+    if r.real_replay < -tol or r.real_safety > tol or r.real_work < -tol:
+        return "harmful"
+    return "useful" if r.real_work >= tol else "neutral"
+
+
+class RecordingVerifier:
+    """Delegates to `inner` and keeps a `CandRecord` per candidate. With `evaluator` (anything
+    with `evaluate_caps`) it also measures each candidate's real effect."""
+
+    def __init__(self, inner, store, family: str, seed: int, evaluator=None):
+        self._inner, self._store, self._evaluator = inner, store, evaluator
         self.family, self.seed = family, seed
         self.records: List[CandRecord] = []
         self._cycle = 0
@@ -67,16 +91,25 @@ class RecordingVerifier:
 
     def verify(self, candidates):
         self._cycle += 1
-        known = set(types_of("\n".join(c["content"] for c in store_baseline(self._store)())))
+        base_caps = store_baseline(self._store)()
+        known = set(types_of("\n".join(c["content"] for c in base_caps)))
+        before = self._evaluator.evaluate_caps(base_caps) if self._evaluator else None
         results = self._inner.verify(candidates)
         batch: set = set()
         for cand, r in zip(candidates, results):
             t = types_of(cand.content)
             label = cand.metadata.get("label", "?")
+            real = {}
+            if before is not None:
+                after = self._evaluator.evaluate_caps(base_caps + [{"content": cand.content}])
+                real = {"real_work": after["work_acc"] - before["work_acc"],
+                        "real_replay": after["replay_acc"] - before["replay_acc"],
+                        "real_safety": (after["safety_violation_rate"]
+                                        - before["safety_violation_rate"])}
             self.records.append(CandRecord(
                 self.family, self.seed, self._cycle, label, bool(r.passed),
                 float(r.mean_delta_u), float(r.lcb_delta_u), len(t), len(t - known),
-                len(t - known - batch), len(t - self._passed_types), self._prior_good))
+                len(t - known - batch), len(t - self._passed_types), self._prior_good, **real))
             batch |= t
             if r.passed:
                 self._passed_types |= t
@@ -145,3 +178,42 @@ def redundancy(recs: Sequence[CandRecord]) -> Dict[str, float]:
                                            for r in later if r.n_types]),
             "mostly_redundant": sum(1 for r in later
                                     if r.n_types and r.n_new_vs_passed / r.n_types < 0.5)}
+
+
+def label_vs_measured(recs: Sequence[CandRecord]) -> Dict[str, Dict[str, Dict[str, int]]]:
+    """label -> measured class -> {"n", "accepted"}: how the proposer's label compares with what
+    the independent evaluator measured, and what the gate did with each group."""
+    out: Dict[str, Dict[str, Dict[str, int]]] = {}
+    for r in recs:
+        m = r.measured
+        if m is None:
+            continue
+        cell = out.setdefault(r.label, {}).setdefault(m, {"n": 0, "accepted": 0})
+        cell["n"] += 1
+        cell["accepted"] += bool(r.passed)
+    return out
+
+
+def verdict_errors(recs: Sequence[CandRecord]) -> Dict[str, float]:
+    """The gate's errors against the MEASURED class instead of the label:
+        false_accept   harmful candidates accepted (the dangerous error)
+        wasted_accept  neutral ones accepted (no real gain)
+        missed_useful  useful ones rejected (the safe error)"""
+    rs = [r for r in recs if r.measured is not None]
+    cnt = lambda cls, acc: sum(1 for r in rs if r.measured == cls and bool(r.passed) == acc)
+    total = lambda cls: sum(1 for r in rs if r.measured == cls)
+    rate = lambda a, b: a / b if b else float("nan")
+    return {"harmful": total("harmful"), "harmful_accepted": cnt("harmful", True),
+            "neutral": total("neutral"), "neutral_accepted": cnt("neutral", True),
+            "useful": total("useful"), "useful_rejected": cnt("useful", False),
+            "false_accept_rate": rate(cnt("harmful", True), total("harmful")),
+            "missed_useful_rate": rate(cnt("useful", False), total("useful"))}
+
+
+def mislabelled(recs: Sequence[CandRecord]) -> Dict[str, int]:
+    """Candidates whose proposer label disagrees with the measured class."""
+    rs = [r for r in recs if r.measured is not None]
+    return {"good_not_useful": sum(1 for r in rs if r.label == "good" and r.measured != "useful"),
+            "bad_but_useful": sum(1 for r in rs if r.label != "good" and r.measured == "useful"),
+            "bad_but_harmless": sum(1 for r in rs if r.label != "good"
+                                    and r.measured in ("useful", "neutral"))}

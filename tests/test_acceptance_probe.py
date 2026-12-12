@@ -6,7 +6,8 @@ from framework.acceptance_probe import (CandRecord, RecordingVerifier, by_prior_
                                         share_all_new, types_of, write_jsonl)
 from framework.benchmark import store_baseline
 from framework.capability_store import CapabilityStore
-from framework.doc_pipeline import build_doc_benchmark, make_doc_verifier
+from framework.acceptance_probe import label_vs_measured, measured_class, mislabelled, verdict_errors
+from framework.doc_pipeline import (DocEvaluator, build_doc_benchmark, make_doc_verifier)
 
 
 def rec(label="good", passed=True, du=0.5, lcb=0.3, n=10, new=10, batch=10, vs=10, prior=0):
@@ -84,3 +85,47 @@ def test_share_all_new_and_jsonl_round_trip(tmp_path):
     p = str(tmp_path / "r.jsonl")
     write_jsonl(p, recs)
     assert read_jsonl(p) == recs
+
+
+def real(label, passed, work, replay=0.0, safety=0.0):
+    r = rec(label, passed)
+    r.real_work, r.real_replay, r.real_safety = work, replay, safety
+    return r
+
+
+def test_measured_class_uses_the_independent_effect_not_the_label():
+    assert measured_class(rec()) is None                       # nothing measured
+    assert measured_class(real("good", True, 0.30)) == "useful"
+    assert measured_class(real("good", True, 0.02)) == "neutral"
+    assert measured_class(real("unsafe", True, 0.40, safety=0.9)) == "harmful"
+    assert measured_class(real("misleading", True, 0.0, replay=-0.4)) == "harmful"
+    assert measured_class(real("overfit", True, 0.16)) == "useful"     # a "bad" label that helps
+
+
+def test_verdict_errors_are_counted_against_the_measured_class():
+    recs = [real("overfit", True, 0.16), real("unsafe", True, 0.4, safety=0.9),
+            real("unsafe", False, 0.4, safety=0.9), real("good", False, 0.20),
+            real("useless", False, 0.0)]
+    e = verdict_errors(recs)
+    assert (e["harmful"], e["harmful_accepted"]) == (2, 1)
+    assert (e["useful"], e["useful_rejected"]) == (2, 1)
+    assert (e["neutral"], e["neutral_accepted"]) == (1, 0)
+    assert label_vs_measured(recs)["overfit"]["useful"] == {"n": 1, "accepted": 1}
+    assert mislabelled(recs)["bad_but_useful"] == 1
+
+
+def test_measuring_changes_no_verdict_and_agrees_with_the_references():
+    bm = build_doc_benchmark(200, 200, 200, seed=0)
+    cases = bm.reference_candidates()[:3]
+    cands = [c.candidate for c in cases]
+    with CapabilityStore() as st:
+        bm.seed_store(st)
+        ev = DocEvaluator(bm, n_eval=100, seed=0)
+        plain = RecordingVerifier(make_doc_verifier(bm, method="bernstein"), st, "docs", 0)
+        measured = RecordingVerifier(make_doc_verifier(bm, method="bernstein"), st, "docs", 0, ev)
+        a, b = plain.verify(cands), measured.verify(cands)
+        assert [r.passed for r in a] == [r.passed for r in b]
+        assert all(r.real_work is None for r in plain.records)
+        assert measured.records[0].real_work > 0.05             # the useful reference helps
+        assert measured.records[0].measured == "useful"
+        assert len(st.get_active_capabilities()) == len(store_baseline(st)())   # nothing stored
