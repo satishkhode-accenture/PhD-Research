@@ -118,7 +118,7 @@ class QuarantineVerifier:
     Caveat: by default the screen and the final test use the same safety and replay
     suites, so the pieces are picked on the data that then judges the merge, which can
     make the merged candidate's risk bound optimistic. `run_live(screen_suites="separate")`
-    gives the screen its own tasks; see the README for what that changed.
+    gives the screen its own tasks; see docs/real-pipeline.md for what that changed.
     """
 
     def __init__(self, inner, screener, redistil: Callable, depth: int = 4):
