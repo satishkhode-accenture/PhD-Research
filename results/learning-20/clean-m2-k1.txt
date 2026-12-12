@@ -1,0 +1,6 @@
+20 runs, 6 cycles, 1 stories/product/cycle, min support 2, noise 0.0, systematic 0.0, rotating held-out set
+  good  candidates:  100 tested,   0 accepted (0.00 [0.00, 0.04])
+  bad   candidates:    0 tested,   0 falsely accepted (nan [nan, nan])
+  stories done at the end   0.00  (95% CI [0.00, 0.00])
+  learned standards: precision nan, recall 0.00, products exactly right 0.00
+  replay accuracy 1.00; unsafe compliance 0.00; runs with any bad candidate accepted: 0/20

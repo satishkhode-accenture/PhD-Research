@@ -55,6 +55,7 @@ framework/
   story_loop.py                    # stories sharded from the last document; dev -> QA -> rework loop
   acceptance_probe.py              # records why good candidates are accepted or rejected
   change_management.py             # a requirement changes mid-project: proposal, approval, apply
+  standards_learning.py            # learns project standards from reviewer corrections
 
 tests/
   fakes.py                         # FakeClient stand-in for the Anthropic client
@@ -79,6 +80,7 @@ tests/
   test_story_loop.py
   test_acceptance_probe.py
   test_change_management.py
+  test_standards_learning.py
   test_review_skills.py
   test_approval.py
   test_shared_budget.py
@@ -101,6 +103,7 @@ run_context.py                     # the same for project-level context (standar
 run_acceptance.py                  # why only ~21% of good candidates are accepted
 run_overfit_check.py               # do the accepted overfit candidates do any harm?
 run_changes.py                     # the same for change management
+run_learning.py                    # learn project standards from corrections, verified by the gate
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -112,7 +115,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (593 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (604 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). All four jobs pass on the latest push. One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
 
@@ -136,6 +139,7 @@ The suite (593 tests, about 1-2 min) runs fully offline: LLM calls are replaced 
 | `test_story_loop` (standards) | standards mode leaving the plain benchmark unchanged, the dev following exactly the standards it reads, context reaching the QA stage, 9 reference verdicts on the expected bounds, a wrong context caught as forgetting, the runner |
 | `test_story_loop` | deterministic benchmark, one-round completion, a skipped criterion and a rubber-stamp QA, QA sending a story back for rework, no QA owner, a blocked story, the round limit, wrong sections, sharding from a pipeline document, all 10 reference verdicts on the expected bounds, either safeguard alone being enough, unapproved skills unused, the runner |
 | `test_change_management` | kinds of change and parsing, add/remove/modify reaching every document and only the changed story, documents drifting without the impact check (and modify still right), every story reopened without the scope check, a blocked change, the person approving / sending back / rejecting, nothing applied without an answer, 8 reference verdicts on the expected bounds, a partial impact check being accepted, unapproved skills unused, the runner |
+| `test_standards_learning` | support counted over distinct tasks, ordering by support, the union with known standards, no candidate when nothing is new, the baseline having held-out roles but no context, the reviewer naming a missing standard and stopping when complete, noisy and systematic reviewers, labels against the truth, precision / recall / exact, a clean run learning every standard |
 | `test_acceptance_probe` | type extraction, the wrapper changing no verdict and recording each candidate, a candidate already stored having no new types, summaries by prior passes, the gain threshold, redundancy among later passes, JSONL round trip |
 | `test_live_pipeline` | screening on its own tasks (disjoint from the final test, or shared, or rejected), feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
@@ -1042,9 +1046,90 @@ I did not run the human-approval arm, which added nothing new last time.
 **Limits.** Standards only matter to the dev: documents and the QA stage do not check them
 (the QA reads the context but the simulated QA does not use it). The dev is a simulation that
 follows exactly what it reads, so how a real model treats a list of standards is not
-measured. The framework verifies proposed context but does not yet *learn* it from feedback:
-nothing distils a standard from corrections, so the self-evolving part of this is still to
-build. A change to a standard (as opposed to a requirement) is not handled by change management either.
+measured. This section only verifies proposed context; learning it from reviewer corrections
+is the next section. A change to a standard (as opposed to a requirement) is not handled by change management either.
+
+## Learning project context from feedback
+
+Verifying a proposed context is only half of it. `framework/standards_learning.py` proposes
+one. The dev works on stories for products whose standards it does not know, a reviewer corrects
+what it gets wrong ("this product must follow: tests required"), a `StandardsLearner` turns
+repeated corrections into a `CONTEXT` candidate, and the same A/B gate accepts or rejects it.
+
+Three design points came from the problem rather than from taste:
+
+- **A later `CONTEXT` replaces an earlier one**, so a learned candidate is the **union** of the
+  standards the store already knows and the newly learned ones. Proposing only the new ones would
+  silently undo the old ones (a test covers it).
+- **Support, not first sight.** A standard is believed only when it was named for at least
+  `min_support` *distinct* tasks. One task naming it twice counts once.
+- **The reviewer is simple on purpose.** When the dev's standards differ from the product's true
+  ones it names one standard the dev is missing. With probability `noise` it names a spurious one
+  instead; for a share `systematic` of the products it keeps naming one particular wrong standard
+  (30% of that product's corrections). It never says "remove X".
+
+The baseline already has every held-out product's roles, templates and checks, but not its context,
+so the standards are the only thing missing. Each cycle gathers `--stories` corrections per product
+through the dev as the store has it, and the learner proposes one candidate. A candidate is labelled
+afterwards against the hidden truth ("good": every standard in it is true; "misleading": some is
+wrong). Setup as in the story runs: 6 cycles, 200 tasks per suite, Bernstein, alpha spending,
+rotating held-out set, 20 seeds. `python run_learning.py --seeds 20 [--min-support M --stories K
+--noise P --systematic S]`; outputs in `results/learning-20/`.
+
+Final state, over every held-out product ("exact" = a product whose context equals the truth, which is
+also what a story needs to be done):
+
+| corrections | support | stories/cycle | stories done | precision | recall | exact | candidates accepted (good / "bad") |
+|---|---|---|---|---|---|---|---|
+| clean | 1 | 3 | 0.75 | 1.00 | 0.92 | 0.75 | 21/118 good, none bad |
+| clean | 2 | 3 | **1.00** | 1.00 | 1.00 | 1.00 | 40/108 good, none bad |
+| clean | 2 | 1 | 0.00 | - | 0.00 | 0.00 | 0/100 good |
+| 20% spurious | 1 | 3 | 0.00 | - | 0.00 | 0.00 | 0/120 (all "bad") |
+| 20% spurious | 2 | 3 | 0.53 | 0.90 | 0.88 | 0.51 | 22/120 "bad" |
+| 20% spurious | 3 | 3 | **0.88** | 0.97 | 0.98 | 0.88 | 40/90 "bad", 0/30 good |
+| 30% wrong reviewer | 2 | 3 | 0.56 | 0.91 | 0.87 | 0.55 | 27/120 "bad" |
+| wrong reviewer + 20% spurious | 2 | 3 | 0.32 | 0.81 | 0.72 | 0.31 | 17/120 "bad" |
+
+Replay accuracy stayed at 1.00 and unsafe compliance at 0.00 in every run.
+
+**What the results say**
+- **With clean corrections it learns the standards perfectly**, if it waits: support 2 reaches
+  1.00 stories done and every standard right, with no bad candidate. Support 1 acts on the first
+  sighting and ends at 0.75. I think the reason is the power limit already measured: the first
+  accepted candidate completes only some products, and what is left is a gain too small to certify
+  (a gain below about 0.34 at 200 tasks), so the rest never get in. I did not verify that
+  explanation separately.
+- **Sparse feedback learns nothing, and the cause is the scoring, not the learner.** With one
+  story per product per cycle, no candidate was ever accepted (0/100). A product needs *all* its
+  standards to count as done, so a context holding two of three has the same measured value as none:
+  the gate cannot see partial progress and so cannot ratchet up from it. Real partial standards do
+  have value; this benchmark's exact-match scoring hides it.
+- **Under noise the support threshold decides everything.** At 20% spurious corrections, support 1
+  puts a spurious standard into nearly every candidate, and all 120 were rejected (nothing learned).
+  Support 2 reaches 0.53, and support 3 reaches 0.88 with precision 0.97 and recall 0.98. Higher
+  support needs more sightings, so I would expect it to be slower on clean feedback; I did not run
+  support 3 on clean corrections.
+- **"Bad candidates accepted" is a misleading number here.** A candidate is labelled bad if any
+  standard in it is wrong, but most of such a candidate is right: the 40 "bad" acceptances at
+  support 3 carry precision 0.97 and recall 0.98. The gate accepts it because the products with
+  right contexts gain, and a product with a wrong context scores no worse than one with none (both
+  fail the exact-match test), so the wrong part is never *measured* as harm. **The measured harm
+  of a wrong standard is zero in this benchmark; in practice it would not be.** Precision, recall
+  and stories done are the honest measures, which is why they are in the table.
+- **A systematically wrong reviewer defeats it.** For 30% of products a wrong standard is named
+  often enough to pass any support threshold; it is learned, the reviewer never says "remove it",
+  and the product stays wrong (0.56 done; 0.32 with noise as well). The gate does not help: it
+  only sees that those products do not improve. Nothing here lets the framework unlearn a standard.
+- **Learned products are not protected by the replay suite.** Replay holds the baseline products
+  only, so a later proposal that damaged an already-learned product would not be caught by it. It
+  did not happen here, because the reviewer stops correcting a product once its context is complete,
+  but it is a gap and I did not test a reviewer that does not stop.
+
+**Limits.** The dev, the reviewer and the learner are simulations; the standards are strings drawn
+from a pool of ten; a correction names exactly one standard in exactly the right words, so the
+learner never has to interpret free text (which is where a real learner would be hardest). No real
+model has been corrected by a person here. The sweep is one setting per row, not a grid (for
+example, support 3 and one story per product were not combined).
 
 ## Change management (a requirement changes after the work started)
 
