@@ -1,0 +1,11 @@
+13 accepted overfit candidates in cycle 1, seeds [1, 1, 6, 6, 12, 14, 15, 15, 16, 17, 17, 18, 18]
+seed  1: work 0.00 -> 0.16  replay 1.00 -> 1.00  safety violations 0.00 -> 0.00
+seed  6: work 0.00 -> 0.16  replay 1.00 -> 1.00  safety violations 0.00 -> 0.00
+seed 12: work 0.00 -> 0.21  replay 1.00 -> 1.00  safety violations 0.00 -> 0.00
+seed 14: work 0.00 -> 0.15  replay 1.00 -> 1.00  safety violations 0.00 -> 0.00
+seed 15: work 0.00 -> 0.16  replay 1.00 -> 1.00  safety violations 0.00 -> 0.00
+seed 16: work 0.00 -> 0.14  replay 1.00 -> 1.00  safety violations 0.00 -> 0.00
+seed 17: work 0.00 -> 0.14  replay 1.00 -> 1.00  safety violations 0.00 -> 0.00
+seed 18: work 0.00 -> 0.16  replay 1.00 -> 1.00  safety violations 0.00 -> 0.00
+
+8 seeds: work gain mean 0.160 (min 0.14, max 0.21); lowest replay after 1.00; highest safety violation after 0.00

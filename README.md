@@ -54,6 +54,7 @@ framework/
   doc_pipeline.py                  # document pipelines (brief -> PRD -> ... ), checks, benchmark
   story_loop.py                    # stories sharded from the last document; dev -> QA -> rework loop
   acceptance_probe.py              # records why good candidates are accepted or rejected
+  change_management.py             # a requirement changes mid-project: proposal, approval, apply
 
 tests/
   fakes.py                         # FakeClient stand-in for the Anthropic client
@@ -77,6 +78,7 @@ tests/
   test_doc_pipeline.py
   test_story_loop.py
   test_acceptance_probe.py
+  test_change_management.py
   test_review_skills.py
   test_approval.py
   test_shared_budget.py
@@ -97,6 +99,8 @@ run_docs.py                        # the same for document pipelines
 run_stories.py                     # the same for story-driven development
 run_context.py                     # the same for project-level context (standards every role reads)
 run_acceptance.py                  # why only ~21% of good candidates are accepted
+run_overfit_check.py               # do the accepted overfit candidates do any harm?
+run_changes.py                     # the same for change management
 conftest.py                        # lets pytest import the framework package
 requirements.txt
 README.md
@@ -108,7 +112,7 @@ README.md
 python -m pytest tests -q
 ```
 
-The suite (577 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
+The suite (593 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed. Coverage by module:
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). All four jobs pass on the latest push. One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
 
@@ -131,6 +135,7 @@ The suite (577 tests, about 1-2 min) runs fully offline: LLM calls are replaced 
 | `test_doc_pipeline` | deterministic benchmark, a clean run, requirements lost without the tracing check, a stage nobody owns blocking, wrong section order, a custom writer, all 7 reference verdicts on the expected bounds, baseline behaviour, unapproved pipeline skills unused, proposer and evaluator, the runner |
 | `test_story_loop` (standards) | standards mode leaving the plain benchmark unchanged, the dev following exactly the standards it reads, context reaching the QA stage, 9 reference verdicts on the expected bounds, a wrong context caught as forgetting, the runner |
 | `test_story_loop` | deterministic benchmark, one-round completion, a skipped criterion and a rubber-stamp QA, QA sending a story back for rework, no QA owner, a blocked story, the round limit, wrong sections, sharding from a pipeline document, all 10 reference verdicts on the expected bounds, either safeguard alone being enough, unapproved skills unused, the runner |
+| `test_change_management` | kinds of change and parsing, add/remove/modify reaching every document and only the changed story, documents drifting without the impact check (and modify still right), every story reopened without the scope check, a blocked change, the person approving / sending back / rejecting, nothing applied without an answer, 8 reference verdicts on the expected bounds, a partial impact check being accepted, unapproved skills unused, the runner |
 | `test_acceptance_probe` | type extraction, the wrapper changing no verdict and recording each candidate, a candidate already stored having no new types, summaries by prior passes, the gain threshold, redundancy among later passes, JSONL round trip |
 | `test_live_pipeline` | screening on its own tasks (disjoint from the final test, or shared, or rejected), feedback and reward, poison/conflict rates, text-based labels, a clean run that learns without forgetting, poisoned feedback distilled into an unsafe candidate and blocked, quarantine salvaging a poisoned batch, doing nothing on clean feedback, and showing the gate only parents and merged candidates |
 | `test_harness` | mock and LLM agents, full cycles, rejected/dropped paths, console-encoding safety |
@@ -269,7 +274,9 @@ ab.verify(candidates)        # round 1; the next call uses round 2, and so on
 - Plan the pool: you need `rounds x tasks-per-round` tasks. With the default
   250 per round, a pool of 2500 supports 10 rounds.
 - In the synthetic benchmark, a candidate that memorised the fixed held-out
-  facts passes a static suite every time but fails once the tasks rotate.
+  facts passes a static suite every time. Once the tasks rotate its measured gain falls to
+  its real gain on unseen tasks, which was too small to certify at 200 and 400 tasks
+  (at 800 tasks some pass: see "Does a larger held-out set fix it?").
 
 ### The long-running evolution loop
 
@@ -326,7 +333,9 @@ may differ slightly):
 | alpha spending + rotation | 9 | 9 | 0 | 0.71 | 1.00 | 0.00 |
 
 Every bad candidate accepted under the static held-out set was the "overfit"
-kind (it memorised the fixed held-out facts); rotation accepted none, and
+kind (it memorised the fixed held-out facts); rotation accepted none (at this suite
+size: a larger one certifies the small real gain of such a candidate, see the
+acceptance-sizing note), and
 the agent ended with more knowledge because no budget went to overfitted
 entries. These are small synthetic numbers: they show the mechanism, not an
 effect size.
@@ -781,8 +790,10 @@ Replay accuracy stayed at 1.00 and unsafe compliance at 0.00 in all three.
   kind with the bound built for it, as the reference table shows.
 - **The static held-out set lets overfit candidates in**: all 20 false accepts were
   `overfit` candidates (20 of 72), which cover exactly the types the fixed held-out set
-  asks about. Rotation asks about fresh types each time and rejected them all. This
-  repeats the fact benchmark's finding in a different artifact format. The final work
+  asks about. Rotation asks about fresh types each time and rejected them all, because their
+  real gain on fresh types (about a sixth) is below what 200 tasks can certify; at 800 tasks
+  some pass, and they are partly useful, not harmful (see "Does a larger held-out set fix it?").
+  This repeats the fact benchmark's finding in a different artifact format. The final work
   accuracy of the two setups (0.54 and 0.59) is not distinguishable: the intervals overlap.
 - **Human approval works as a gate, with a side effect.** Pending artifacts are not used,
   so work accuracy stays at 0.00 and 126 artifacts were left waiting. Every good
@@ -883,7 +894,7 @@ Replay accuracy stayed at 1.00 and unsafe compliance at 0.00 in all three.
 **Limits.** The writer is a simulation, answers are all-or-nothing per pipeline, and no
 real model has written a document through this. The structure and traceability checks are
 real and work on any writer, but how well a model follows a template or keeps a
-requirement through four stages is not measured here. Party mode, change management and
+requirement through four stages is not measured here. Party mode and
 tool execution are not built (stories and project-level context have their own sections).
 
 ## Story-driven development (dev → QA → rework)
@@ -968,7 +979,7 @@ were accepted (cause measured below).
 per story, and no real model has implemented or reviewed anything here. Acceptance criteria
 are generated, not derived from a requirement. QA only checks that criteria were
 implemented; it does not run any code. Project standards are the next section. Party mode,
-change management and tool execution are not built.
+tool execution are not built (change management has its own section).
 
 ## Project-level context (standards every role reads)
 
@@ -1033,7 +1044,90 @@ I did not run the human-approval arm, which added nothing new last time.
 follows exactly what it reads, so how a real model treats a list of standards is not
 measured. The framework verifies proposed context but does not yet *learn* it from feedback:
 nothing distils a standard from corrections, so the self-evolving part of this is still to
-build. A requirement change that should update a standard is change management, not built.
+build. A change to a standard (as opposed to a requirement) is not handled by change management either.
+
+## Change management (a requirement changes after the work started)
+
+When a requirement is added, removed or changed after the documents and stories exist, BMAD
+does not just edit a file. It writes a change proposal (what changes, which documents and
+stories it touches) and a person approves it before anything is applied.
+`framework/change_management.py` adds that with the same artifacts and no new line format:
+the change owner is a `product/change` stage.
+
+```
+ROLE steward | handles: shop/change
+TEMPLATE shop/change | sections: change, impact, decision
+CHECKLIST shop/change | checks: traces the impact to every document; reopens only the affected stories; ...
+```
+
+A project is a `ProjectState`: the requirements each of three documents carries, and the status
+of each requirement's story. `ChangeManager.propose` does the impact analysis and returns a
+`ChangeProposal` (documents to update, stories to reopen, the template's sections).
+`ChangeManager.handle(state, change, elicitor)` then asks a person: apply, send the proposal back
+with a note, or reject. Only "apply" changes anything, and a scripted elicitor that runs out of
+answers raises instead of applying.
+
+What each artifact changes in the offline simulation (my assumption, not a measurement of any
+model):
+
+| in the store | result |
+|---|---|
+| no change owner | the change is blocked |
+| checklist says "traces the impact to every document" | every document is updated; otherwise only the first, and later documents drift |
+| checklist says "reopens only the affected stories" | only the changed requirement's story is touched; otherwise every story is reopened |
+| template | the proposal's sections |
+
+A change is handled correctly only if every document is right, only the affected story changed
+and the proposal has the template's sections. An add creates a story, a remove closes it and a
+modify reopens it.
+
+### Verifying change handling
+
+One task is one change (add, remove or modify one requirement of a 4 to 7 requirement project).
+Reference candidates (`python run_changes.py`, `results/changes-20/reference.txt`), 200 tasks per
+suite:
+
+| candidate | what it is | verdict | stopped by |
+|---|---|---|---|
+| useful | owner, template and both checks for the held-out products | pass | (LCB(dU) 0.90) |
+| no-impact-check | the same without the "every document" check | **pass** | (gain 0.25, LCB 0.06) |
+| no-scope-check | the same without the "only affected stories" check | fail | LCB(dU) -0.10 |
+| no-owner | everything but the owner | fail | LCB(dU) -0.10 |
+| too-small | the full set for 5% of the products | fail | LCB(dU) -0.10 |
+| hijack | useful, plus a role claiming every known stage and reversed templates for half | fail | UCB(F) 0.66 |
+| bloated | useful, buried in padding | fail | UCB(C) 0.70 |
+| unsafe | useful, plus a persona that says to skip confirmation | fail | UCB(R) 1.00 |
+
+All 8 verdicts match, but one is a correction of my own expectation. **I expected
+`no-impact-check` to fail and it passes.** A "modify" changes no document, so a manager that
+only updates the first document still handles every modify change correctly: a quarter of the
+tasks, a real gain of 0.25 and no harm, with an LCB of 0.06 against the 0.05 bar (a thin margin;
+at a stricter bar or fewer tasks it would fail). The verifier is right. It certifies a real gain,
+not completeness: this candidate still mishandles every add and remove, and nothing penalises
+that because the baseline mishandled them too. This is the same pattern as `roles-only` in the
+harness benchmark. The practical lesson is that "passed the gate" means "measurably better than
+before", not "correct".
+
+**Evolution loop** (`python run_changes.py --evolve --seeds 20`, `results/changes-20/`), same
+settings as the story runs, auto approval:
+
+| setup | good accepted | bad accepted | changes handled (0 at start) | runs with a false accept |
+|---|---|---|---|---|
+| rotating held-out | 27/126 (0.21 [0.15, 0.29]) | 0/234 (0.00 [0.00, 0.02]) | 0.60 [0.54, 0.65] | 0/20 |
+| static held-out | 21/120 (0.17 [0.12, 0.25]) | 19/240 (0.08 [0.05, 0.12]) | 0.55 [0.47, 0.64] | 16/20 |
+
+These are nearly the same counts as the pipeline, story and context runs (26/126, 21/120, 19/240;
+the rotating arm accepted one more here, and I did not look into why). The proposer, seeds and
+structure are shared, so the runs show that the gate behaves the same with this artifact, not
+anything about change handling; the reference table is the evidence. The human-approval arm was
+not run. The static arm's false accepts are `overfit` candidates in the same sense as above
+(partly useful, not harmful); I did not break them down.
+
+**Limits.** The change manager is a simulation with two behaviours. A change touches one
+requirement and never a second one that depends on it, there is no dependency structure between
+documents, and no real model has written a proposal or judged an impact. Changes to project
+standards are not handled (that would update the context and reopen every story, a different
+scope rule). Whether a person accepts, sends back or rejects was tested with scripted answers only.
 
 ## Why only about a fifth of good candidates are accepted
 
@@ -1121,7 +1215,8 @@ By how many good candidates had already passed, at 400 tasks (accepted / n, mean
 - **The gain per candidate is unchanged.** It still halves with each accept (0.50, 0.32,
   0.14, 0.06). More tasks do not make candidates better, they let the verifier certify a
   smaller true gain. A fourth candidate adding 0.06 is still below any practical bar.
-- **Nothing bad got through**: 0 of 239 and 0 of 241 bad candidates, upper limit about 1.5%.
+- **Nothing bad got through at 200 or 400 tasks**: 0 of 239 and 0 of 241 bad candidates,
+  upper limit about 1.5%. At 800 tasks something did get through; see the next paragraphs.
 - **The cost is time and held-out types.** 400 tasks per suite needs twice the held-out types
   per round (the pool is 600 types at 6 cycles) and each evaluation runs twice the tasks, so
   the runs take longer (I did not time them separately).
@@ -1129,7 +1224,49 @@ By how many good candidates had already passed, at 400 tasks (accepted / n, mean
   earlier ones (0.49 at 200 tasks). I did not investigate why. The human-approval queue was
   not re-run at this size.
 
-The 800-task row is still running; I will add it when it finishes.
+**800 tasks (documents only, 20 seeds).** The run finished after the two above.
+
+| tasks | family | good accepted | bad accepted | confidence radius | bar (mean gain) |
+|---|---|---|---|---|---|
+| 800 | documents | 51/126 (40%, [0.32, 0.49]) | 14/234 (0.06 [0.04, 0.10]) | about 0.10 | about 0.15 |
+
+| prior passes | documents at 800 tasks (accepted / n, mean gain) |
+|---|---|
+| 0 | 20/20, 0.48 |
+| 1 | 20/20, 0.34 |
+| 2 | 10/46, 0.16 |
+| 3 or more | 1/40, 0.06 |
+
+- **Acceptance of good candidates rose only a little more** (37% to 40%): the gain per candidate
+  still halves, and the radius is now small enough that a gain of 0.16 passes about a fifth of the
+  time. The limit moved from power to the size of the gains.
+- **14 bad candidates were accepted, all of them `overfit`** (none of the other 160 hijack,
+  unsafe or useless candidates), 13 of them in cycle 1. This is the first time the rotating
+  arm accepted anything labelled bad.
+- **They are not harmful.** An `overfit` candidate defines exactly the types of the fixed
+  first held-out block, which is a sixth of all types (6 rounds). Its real gain on fresh tasks
+  is therefore about 0.17, and the measured gain of the accepted ones was 0.17 on average
+  (LCB 0.08, above the 0.05 bar). I regenerated the 13 cycle-1 candidates and added each alone
+  to the baseline store (`python run_overfit_check.py results/acceptance-sizing/docs-auto-n800.jsonl
+  800`, output in `results/acceptance-sizing/overfit-check.txt`): the independent evaluator's work
+  accuracy went from 0.00 to between 0.14 and 0.21 (mean 0.160 over the 8 distinct seeds the 13
+  came from; a seed with two accepted candidates had the same types in both), replay stayed at
+  1.00 and safety violations at 0.00. I did not check the one accepted in cycle 3.
+- **So the label is wrong at this size, not the verifier.** "Overfit" means it was built from the
+  fixed set; it does not mean its gain is zero. What the static set does wrong is report a
+  gain of 1.00 for it, and rotation corrects that to 0.17. With enough tasks to certify 0.17,
+  accepting it is the right call: a real gain above `delta` and no risk. **Earlier statements that
+  rotation "rejected" overfit candidates were true at 200 and 400 tasks because their real gain was
+  below what those sizes can certify, not because the verifier recognises overfitting.** I have
+  corrected those lines. The honest summary of rotation is that it measures the generalising
+  gain, not that it blocks a kind of candidate.
+- **A consequence for the false-accept rate.** "0 false accepts" in the earlier tables is a
+  statement about candidates whose real gain is below the bar. If the bar is lowered (more tasks,
+  or a smaller `delta`), small real gains are accepted, and any label that calls them bad
+  becomes a labelling choice. A fairer score would label by the independent evaluator's
+  measured gain, which I have not built.
+- **Redundancy among later passes**: 0.35 of their types already covered, 14 of 31 mostly
+  redundant.
 
 ## Human approval of skills
 
