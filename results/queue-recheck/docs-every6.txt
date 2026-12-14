@@ -1,0 +1,4 @@
+docs, reviewer every 6 cycle(s), 20 seeds, 200 tasks, dedupe min_new_share 0.0
+policy       accepted   read approved rejected   work  replay  safety  context
+approve_all       6.2    6.2      6.2      0.0   0.97    1.00    0.00   421167
+recheck           6.2    1.2      1.2      5.0   0.56    1.00    0.00   102471

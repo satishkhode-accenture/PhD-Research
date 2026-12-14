@@ -13,6 +13,12 @@ verdict and approves nothing. `SimulatedReviewer` applies a policy to the queue 
 de-duplication can be measured:
 
     approve_all   approve every pending skill in id order (no de-duplication)
+    recheck       take the pending skill that adds the most new types and approve it only if
+                  `approve_with_recheck` passes, i.e. it is measured AGAIN against what is
+                  usable now; one that fails is rejected with the measured reason
+    batch         test the WHOLE queue as one candidate (every pending skill's text together)
+                  against what is usable now; approve all of it if that joint test passes,
+                  reject all of it with the measured reason if not
     dedupe        take the pending skill that adds the most new types, approve it, recompute,
                   and reject (as redundant, with a note) one that adds none
 
@@ -23,6 +29,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Sequence
 
 from .acceptance_probe import types_of
+from .approval import RecheckFailed, approve_with_recheck, candidate_from_capability
+from .distillation import CandidateCapability
 from .benchmark import store_baseline
 
 REVIEWER = "queue-sim"
@@ -77,9 +85,14 @@ class ReviewStats:
 class SimulatedReviewer:
     """Empties the pending queue under a policy and counts the work."""
 
-    def __init__(self, store, policy: str = "dedupe", min_new_share: float = 0.0):
-        if policy not in ("approve_all", "dedupe"):
-            raise ValueError(f"policy must be approve_all or dedupe, got {policy!r}")
+    def __init__(self, store, policy: str = "dedupe", min_new_share: float = 0.0,
+                 make_verifier=None):
+        if policy not in ("approve_all", "dedupe", "recheck", "batch"):
+            raise ValueError(f"policy must be approve_all, dedupe, recheck or batch, got {policy!r}")
+        if policy in ("recheck", "batch") and make_verifier is None:
+            raise ValueError("the recheck and batch policies need make_verifier: a callable returning a "
+                             "verifier built on the store's usable capabilities")
+        self._make_verifier = make_verifier
         if not 0.0 <= min_new_share < 1.0:
             raise ValueError(f"min_new_share must be in [0, 1), got {min_new_share!r}")
         self._store, self.policy, self.min_new_share = store, policy, min_new_share
@@ -92,6 +105,34 @@ class SimulatedReviewer:
                 self._store.review_capability(item.id, True, REVIEWER, "approve_all")
                 got.read += 1
                 got.approved += 1
+        elif self.policy == "batch":
+            caps = sorted(self._store.get_pending_skills(), key=lambda c: c["id"])
+            if caps:
+                joint = CandidateCapability(
+                    "skill", "\n".join(c["content"] for c in caps), 0.8, 0.8, "joint test")
+                r = self._make_verifier().verify([joint])[0]
+                for c in caps:
+                    self._store.review_capability(
+                        c["id"], bool(r.passed), REVIEWER,
+                        "joint test passed" if r.passed else f"joint test failed: {r.reason}")
+                got.read += 1                      # one decision for the whole queue
+                got.approved += len(caps) if r.passed else 0
+                got.rejected += 0 if r.passed else len(caps)
+        elif self.policy == "recheck":
+            verifier = self._make_verifier()
+            for _ in range(10_000):
+                items = queue_report(self._store)
+                if not items:
+                    break
+                item = next_to_review(items)
+                try:
+                    approve_with_recheck(self._store, item.id, REVIEWER, verifier,
+                                         "re-checked against the usable store")
+                    got.read += 1
+                    got.approved += 1
+                except RecheckFailed as e:
+                    self._store.review_capability(item.id, False, REVIEWER, str(e))
+                    got.rejected += 1
         else:
             while True:
                 items = queue_report(self._store)

@@ -41,7 +41,13 @@ def run_one(family: str, seed: int, policy: str, every: int, cycles: int = 6, n:
             bm, method="bernstein", baseline_caps=store_baseline(store),
             heldout=bm.heldout_rotation(store=store),
             alpha_spender=AlphaSpender(0.10, "geometric", store=store))
-        reviewer = SimulatedReviewer(store, policy, min_new_share)
+        def recheck_verifier():
+            # Measured on the benchmark's own static held-out set against what is usable NOW,
+            # with a separate alpha budget (the run's rotation and budget are already spent).
+            return make_verifier(bm, method="bernstein", baseline_caps=store_baseline(store),
+                                 alpha_spender=AlphaSpender(0.10, "geometric"))
+
+        reviewer = SimulatedReviewer(store, policy, min_new_share, recheck_verifier)
         accepted = [0]
 
         def on_cycle(rec):
@@ -78,13 +84,15 @@ def main(argv=None) -> int:
     ap.add_argument("--seeds", type=int, default=20)
     ap.add_argument("--every", type=int, default=3, help="review every k cycles")
     ap.add_argument("--n", type=int, default=200)
+    ap.add_argument("--policies", default="approve_all,dedupe",
+                    help="comma list from approve_all, dedupe, recheck")
     ap.add_argument("--min-new-share", type=float, default=0.0,
                     help="dedupe rejects a skill adding less than this share of its types")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
     res = {pol: [run_one(a.family, s, pol, a.every, n=a.n, min_new_share=a.min_new_share)
                  for s in range(a.seeds)]
-           for pol in ("approve_all", "dedupe")}
+           for pol in a.policies.split(",")}
     print(f"{a.family}, reviewer every {a.every} cycle(s), {a.seeds} seeds, {a.n} tasks, "
           f"dedupe min_new_share {a.min_new_share}")
     print(summarize(res))

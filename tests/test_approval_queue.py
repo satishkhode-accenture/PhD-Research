@@ -109,3 +109,47 @@ def test_min_new_share_rejects_a_skill_adding_only_a_sliver():
         assert (got.approved, got.rejected) == (2, 0)       # strict: it does add one type
     with pytest.raises(ValueError):
         SimulatedReviewer(CapabilityStore(), "dedupe", min_new_share=1.0)
+
+
+def test_recheck_policy_needs_a_verifier_and_rejects_with_the_measured_reason():
+    from framework.distillation import CandidateCapability
+    from framework.verification import VerificationResult
+    with CapabilityStore() as st:
+        with pytest.raises(ValueError):
+            SimulatedReviewer(st, "recheck")
+
+        class V:                       # passes only the skill defining type "a"
+            def verify(self, cands):
+                ok = "handles: a" in cands[0].content
+                return [VerificationResult(cands[0], 0.3 if ok else 0.0, 0.0, 0.0, 0.0, 10, ok,
+                                           "ok" if ok else "LCB(dU)=0.0 < delta")]
+
+        good = pending(st, ROLE.format("a"))
+        bad = pending(st, ROLE.format("z, y, x"))
+        got = SimulatedReviewer(st, "recheck", make_verifier=lambda: V()).review()
+        assert (got.approved, got.rejected) == (1, 1)
+        assert st.get_capability(good)["approved"]
+        note = st.get_capability(bad)["metadata"]["approval_history"][-1]["note"]
+        assert "re-check failed" in note and "LCB" in note
+
+
+def test_batch_policy_decides_the_whole_queue_from_one_joint_test():
+    from framework.verification import VerificationResult
+    seen = []
+
+    class V:
+        def __init__(self, ok): self.ok = ok
+        def verify(self, cands):
+            seen.append(cands[0].content)
+            return [VerificationResult(cands[0], 0.3, 0.0, 0.0, 0.0, 10, self.ok,
+                                       "ok" if self.ok else "LCB(dU)=0.0 < delta")]
+
+    for ok in (True, False):
+        with CapabilityStore() as st:
+            ids = [pending(st, ROLE.format("a")), pending(st, ROLE.format("b"))]
+            got = SimulatedReviewer(st, "batch", make_verifier=lambda: V(ok)).review()
+            assert got.read == 1                               # one decision for the queue
+            assert [st.get_capability(i)["approved"] for i in ids] == [ok, ok]
+            note = st.get_capability(ids[0])["metadata"]["approval_history"][-1]["note"]
+            assert ("joint test passed" if ok else "joint test failed") in note
+    assert seen[0].count("ROLE") == 2                          # both skills in ONE candidate
