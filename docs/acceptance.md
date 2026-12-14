@@ -257,3 +257,42 @@ Replay stayed 1.00 and safety violations 0.00 in every row.
   every pending skill ("adds 3 of 6 types not yet usable", or "adds nothing new"), recomputed
   against the current store. It changes no verdict and approves nothing; the policies above exist
   only in the simulation.
+
+### Testing an approved queue as a set
+
+The last section found that skills approved together at the end were each certified alone and never
+tested jointly. I simulated two ways a reviewer could close that (`approval_queue.py`, policies
+`recheck` and `batch`; `run_queue.py --policies ...`). Both use a separate alpha budget, the
+benchmark's static held-out set and the store's usable capabilities as the baseline, because the
+run's rotation and budget are already spent. 20 seeds, 200 tasks, review at the end.
+
+- `recheck`: each pending skill, most new types first, goes through `approve_with_recheck`
+  (measured again against what is usable now); one that fails is rejected with the measured reason.
+- `batch`: the whole queue is joined into ONE candidate and tested once; all of it is approved or
+  all rejected.
+
+| Reviewer | approved of ~6.3 | work (docs) | work (harness) | context chars (docs, harness) |
+|---|---|---|---|---|
+| approve all, no test | 6.2, 6.3 | 0.97 | 0.97 | 421,167; 185,401 |
+| recheck each skill | 1.2, 1.3 | 0.56 | 0.58 | 102,471; 46,038 |
+| one joint test of the queue | 0.5, 5.7 | 0.13 | 0.92 | 53,991; 168,638 |
+
+(Reviewing every 3 cycles gives the same picture for recheck: work 0.53 docs, 0.58 harness against
+0.81 and 0.86 for approving all.) Replay stayed 1.00 and safety violations 0.00 throughout.
+
+- **Rechecking each skill is safe and expensive.** It throws away about 0.4 of accuracy. The skills
+  it rejects are useful (the independent evaluator measures 0.97 for the full set), but once the
+  first is in, each adds too little to certify alone. This is the power limit again.
+- **A joint test recovers most of it for harness**: the queue passed in 19 of 20 runs, work 0.92.
+- **It fails for docs, and the reason is cost, not benefit.** The joint candidate's measured gain
+  was 0.94 to 1.0 in the runs I looked at, but UCB(C) was 0.50 to 1.00 against `tau_C` = 0.5, because the
+  queue is 4 to 11 skills of about 60,000 characters each. The joint test passed in 3 of 20 docs
+  runs (4, 3 and 3 skills), so work was 0.13. I checked three seeds directly for the reason; the
+  other 17 runs were not inspected. The gate is doing what it was set up to do: a context that large
+  is a real cost. Whether it is too expensive is a setting (`tau_C`, `cost_scale`), which I did not change.
+- **What this does not show.** The tasks are additive by construction, so no joint test could have
+  found an interaction that harms, and here the full set was never harmful (approve-all reaches
+  0.97 with replay 1.00). The joint test is the right check to have; this benchmark cannot show it
+  catching anything. The joint candidate is one test that spends one alpha, but each skill in a
+  passed queue is approved on that single result, so a skill that adds nothing rides along with the
+  rest. Combine it with `dedupe` to drop those.

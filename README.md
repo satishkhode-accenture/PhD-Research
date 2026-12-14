@@ -181,7 +181,7 @@ docs/                              # moved-out detail: experiments, real pipelin
 python -m pytest tests -q
 ```
 
-The suite (623 tests, about 1-3 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed.
+The suite (625 tests, about 1-3 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed.
 [docs/tests.md](docs/tests.md) lists what each test file checks.
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
@@ -404,7 +404,7 @@ automatic approval for simulations with no human; it goes through
 `store.system_approve`, recorded as the reserved reviewer `auto`. The measured
 bounds are evidence for the reviewer, not a replacement.
 
-`review_skills.py list` and `review` also show what each pending skill adds (types not yet usable, or "adds nothing new"). In a simulation, skipping skills that add nothing cuts the reviewer's reading by 10 to 15% at no cost in accuracy, and by about a third if a skill must add 5% new types (accuracy 0.97 to 0.95); see [docs/acceptance.md](docs/acceptance.md).
+`review_skills.py list` and `review` also show what each pending skill adds (types not yet usable, or "adds nothing new"). In a simulation, skipping skills that add nothing cuts the reviewer's reading by 10 to 15% at no cost in accuracy, and by about a third if a skill must add 5% new types (accuracy 0.97 to 0.95); see [docs/acceptance.md](docs/acceptance.md). Re-checking each skill before approving it is safe but approves only about a fifth of them (accuracy 0.97 to about 0.57); testing the whole queue as one candidate keeps 0.92 for the harness family and fails for documents on the cost bound.
 
 **Closing the bypasses.**
 - *No anonymous or back-door approval.* `approve_capability` / `revoke_approval`
