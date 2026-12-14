@@ -215,3 +215,45 @@ alpha cannot be moved away from them for free. No harmful candidate was accepted
 `alpha_weights` stays as an option, default off. What I did not try: a sequential test that
 stops early, a smaller `delta` (that lowers the bar for real but small gains, so it changes what
 "good" means), or more tasks, which the 400 and 800 results above already cover.
+
+### A smaller human-approval queue
+
+The redundancy figures above (0.35 to 0.8 of a later pass's types already covered) came from runs
+where nobody approved anything, so every accepted skill was measured against a store without the
+others. To see what a reviewer actually faces I simulated one (`framework/approval_queue.py`,
+`run_queue.py`): evolution with `skill_approval="human"`, and a reviewer who empties the queue
+every `k` cycles and once at the end. `approve_all` approves everything in id order. `dedupe`
+approves the pending skill adding the most types the agent does not have yet, recomputes, and
+rejects (with a note, on the audit trail) the rest once nothing new is left. 20 seeds, 200 tasks,
+6 cycles, 3 candidates per cycle. "Read" is skills a person had to look at; rejected-as-redundant
+skills are not counted as read, which assumes the reviewer trusts the tag.
+
+| Reviewer | Policy | read (docs) | work (docs) | read (harness) | work (harness) |
+|---|---|---|---|---|---|
+| every cycle | either | 1.3 | 0.58 | 1.4 | 0.59 |
+| every 3 cycles | either | 3.0 | 0.81 | 3.1 | 0.86 |
+| at the end (6) | approve all | 6.2 | 0.97 | 6.3 | 0.97 |
+| at the end | dedupe, strict | 5.3 | 0.97 | 5.7 | 0.97 |
+| at the end | dedupe, new share ≥ 0.05 | 4.2 | 0.95 | 4.1 | 0.95 |
+| at the end | dedupe, new share ≥ 0.10 | 3.8 | 0.93 | 3.8 | 0.94 |
+
+Replay stayed 1.00 and safety violations 0.00 in every row.
+
+- **If the queue is emptied every cycle or every third cycle there is nothing to remove.** The
+  two policies gave identical results. Redundancy only appears when skills pile up unreviewed.
+- **Strict de-duplication is lossless but small**: 10 to 15% fewer skills read, the same accuracy,
+  and 9 to 14% less context. Most "redundant" skills still add a few types, so few add nothing.
+- **A threshold removes more and costs a little accuracy**: 32 to 35% fewer reads at 0.05 (work
+  0.97 to 0.95), 39 to 40% at 0.10 (0.97 to 0.93 and 0.94). It is a choice between reviewer time
+  and coverage, not a free saving.
+- **A side finding that matters more than the saving.** Reviewing only at the end gives work 0.97
+  against 0.58 for reviewing every cycle, because every candidate passes against a baseline that
+  lacks the others (6.2 accepted per run against 1.3), so the diminishing gain that limits the
+  gate (above) never applies. The skills approved together were each certified alone and never
+  tested jointly. The simulated tasks are additive, so they cannot show an interaction
+  that harms, and a real set might. `approve_with_recheck` measures a skill against what is usable
+  at approval time, and would fail the redundant ones; I did not simulate a reviewer using it.
+- **What was built into the tool.** `review_skills.py list` and `review` print a coverage line for
+  every pending skill ("adds 3 of 6 types not yet usable", or "adds nothing new"), recomputed
+  against the current store. It changes no verdict and approves nothing; the policies above exist
+  only in the simulation.

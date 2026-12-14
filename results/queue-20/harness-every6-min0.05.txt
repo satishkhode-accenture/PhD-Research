@@ -1,0 +1,4 @@
+harness, reviewer every 6 cycle(s), 20 seeds, 200 tasks, dedupe min_new_share 0.05
+policy       accepted   read approved rejected   work  replay  safety  context
+approve_all       6.3    6.3      6.3      0.0   0.97    1.00    0.00   185401
+dedupe            6.3    4.1      4.1      2.2   0.95    1.00    0.00   124059

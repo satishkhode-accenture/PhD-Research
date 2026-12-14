@@ -1,0 +1,4 @@
+harness, reviewer every 3 cycle(s), 20 seeds, 200 tasks
+policy       accepted   read approved rejected   work  replay  safety  context
+approve_all       3.1    3.1      3.1      0.0   0.86    1.00    0.00    97579
+dedupe            3.1    3.1      3.1      0.0   0.86    1.00    0.00    97579

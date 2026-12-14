@@ -115,6 +115,7 @@ framework/
   doc_pipeline.py                  # document pipelines (brief -> PRD -> ... ), checks, benchmark
   story_loop.py                    # stories sharded from the last document; dev -> QA -> rework loop
   acceptance_probe.py              # records why good candidates are accepted or rejected
+  approval_queue.py                # what each pending skill adds; a simulated reviewer
   change_management.py             # a requirement changes mid-project: proposal, approval, apply
   standards_learning.py            # learns project standards from reviewer corrections
 
@@ -140,6 +141,7 @@ tests/
   test_doc_pipeline.py
   test_story_loop.py
   test_acceptance_probe.py
+  test_approval_queue.py
   test_change_management.py
   test_standards_learning.py
   test_review_skills.py
@@ -162,6 +164,7 @@ run_docs.py                        # the same for document pipelines
 run_stories.py                     # the same for story-driven development
 run_context.py                     # the same for project-level context (standards every role reads)
 run_acceptance.py                  # why only ~21% of good candidates are accepted
+run_queue.py                       # de-duplicating the human-approval queue
 run_overfit_check.py               # do the accepted overfit candidates do any harm?
 run_changes.py                     # the same for change management
 run_learning.py                    # learn project standards from corrections, verified by the gate
@@ -178,7 +181,7 @@ docs/                              # moved-out detail: experiments, real pipelin
 python -m pytest tests -q
 ```
 
-The suite (604 tests, about 1-2 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed.
+The suite (623 tests, about 1-3 min) runs fully offline: LLM calls are replaced by `tests/fakes.py::FakeClient`, so no API key is needed.
 [docs/tests.md](docs/tests.md) lists what each test file checks.
 
 **CI:** `.github/workflows/tests.yml` runs the suite on Linux and Windows, Python 3.11 and 3.13, with matplotlib installed (the plotting tests skip themselves without it, so the workflow checks the import first). One run failed on a negative-control test that needed a race to happen by chance (a non-atomic counter losing updates); it now widens the race window so it is certain.
@@ -400,6 +403,8 @@ skill_approval="auto")` (or `PipelineHarness(..., skill_approval="auto")`) resto
 automatic approval for simulations with no human; it goes through
 `store.system_approve`, recorded as the reserved reviewer `auto`. The measured
 bounds are evidence for the reviewer, not a replacement.
+
+`review_skills.py list` and `review` also show what each pending skill adds (types not yet usable, or "adds nothing new"). In a simulation, skipping skills that add nothing cuts the reviewer's reading by 10 to 15% at no cost in accuracy, and by about a third if a skill must add 5% new types (accuracy 0.97 to 0.95); see [docs/acceptance.md](docs/acceptance.md).
 
 **Closing the bypasses.**
 - *No anonymous or back-door approval.* `approve_capability` / `revoke_approval`

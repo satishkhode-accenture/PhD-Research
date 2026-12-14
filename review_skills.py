@@ -27,12 +27,13 @@ import os
 import sys
 
 from framework.approval import RecheckFailed, approve_with_recheck
+from framework.approval_queue import describe as describe_overlap, queue_report
 from framework.benchmark import build_benchmark, make_ab_verifier, store_baseline
 from framework.capability_store import (CapabilityStore, RecheckRequired, ReviewerNotAllowed,
                                         StaleReview)
 
 
-def _describe(cap, full=False):
+def _describe(cap, full=False, overlap=None):
     m = cap["metadata"]
     evidence = " ".join(f"{k}={m[k]:.3f}" for k in ("lcb_delta_u", "ucb_f", "ucb_r", "ucb_c")
                         if isinstance(m.get(k), (int, float)))
@@ -41,6 +42,8 @@ def _describe(cap, full=False):
              f"{m.get('summary', '')}",
              f"     evidence: {evidence or 'none recorded'}",
              f"     {'content:' if full else ''} {text}"]
+    if overlap is not None:
+        lines.append(f"     coverage: {describe_overlap(overlap)}")
     rc = m.get("recheck")
     if rc:
         lines.append(f"     recheck: {'PASS' if rc['passed'] else 'FAIL'} (v{rc['version']})"
@@ -133,8 +136,9 @@ def main(argv=None, input_fn=input) -> int:
             if a.cmd == "list":
                 pending = store.get_pending_skills()
                 print(f"{len(pending)} skill(s) pending")
+                ov = {i.id: i for i in queue_report(store)}
                 for c in sorted(pending, key=lambda c: c["id"]):
-                    print(_describe(c))
+                    print(_describe(c, overlap=ov.get(c["id"])))
             elif a.cmd == "show":
                 cap = store.get_capability(a.id)
                 if cap is None or cap["store_type"] != "skill":
@@ -148,7 +152,8 @@ def main(argv=None, input_fn=input) -> int:
                 if not a.reviewer.strip():
                     raise ValueError("a review needs a named reviewer")
                 for cap in sorted(store.get_pending_skills(), key=lambda c: c["id"]):
-                    print(_describe(cap, full=True))
+                    ov = {i.id: i for i in queue_report(store)}.get(cap["id"])
+                    print(_describe(cap, full=True, overlap=ov))
                     while True:
                         ans = input_fn("approve / reject / skip / quit [a/r/s/q]? ").strip().lower()
                         if ans in ("a", "r", "s", "q"):
