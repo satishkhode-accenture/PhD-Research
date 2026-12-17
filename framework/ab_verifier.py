@@ -34,6 +34,16 @@ Repeated testing: pass an `AlphaSpender` (see alpha_spending.py) so that
 resets each cycle. Without one, each test is valid on its own but the risk of
 ever accepting a bad capability grows with the number of tests.
 
+Early stopping: pass `looks=(0.4, 0.7, 1.0)` and each test is run as a group-sequential test on
+growing prefixes of the suites (40%, 70% and all of each). At every look the four bounds are
+computed on the tasks so far with alpha / K (K = number of looks) shared as before, so the
+overall false-accept probability is still <= alpha whatever the stopping rule. A candidate is
+ACCEPTED at the first look where every bound passes; REJECTED early when a bound is already
+clearly violated (UCB of the gain below delta, or the LOWER bound of F, R or C above its
+limit); otherwise the next look adds tasks. Strong candidates stop early and save evaluations;
+the price is a wider radius at every look because alpha is split. Without `looks` the test is
+the fixed-size one above, unchanged.
+
 A suite with no usable pairs cannot certify its bound, so the worst-case bound
 is used and the candidate fails. A task whose evaluation raises or returns an
 invalid result is dropped (logged, counted in `n_dropped`), never scored as 0.
@@ -78,6 +88,9 @@ class ABVerificationResult(VerificationResult):
     heldout_reused: bool = False      # True if that round reused earlier tasks
     budget_key: Optional[str] = None       # alpha budget this test was charged to ...
     budget_store_id: Optional[str] = None  # ... and the store that budget lives in
+    look: int = 0              # sequential test: the look this verdict was reached at (1-based)
+    looks: int = 0             # ... out of this many (0: fixed-size test)
+    evaluations: int = 0       # run_fn calls for the candidate side of this test
 
 
 def confidence_radius(samples: Sequence[float], value_range: float,
@@ -144,7 +157,8 @@ class ABVerifier:
                  method: str = "hoeffding", cost_scale: float = 1.0,
                  correct_multiplicity: bool = True,
                  alpha_spender: Optional[AlphaSpender] = None,
-                 alpha_weights: Optional[Sequence[float]] = None):
+                 alpha_weights: Optional[Sequence[float]] = None,
+                 looks: Optional[Sequence[float]] = None):
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}, got {method!r}")
         if not 0.0 < alpha < 1.0:
@@ -160,6 +174,13 @@ class ABVerifier:
                 raise ValueError("alpha_weights split alpha across the bounds, so they need "
                                  "correct_multiplicity=True")
             alpha_weights = w
+        if looks is not None:
+            looks = tuple(float(x) for x in looks)
+            if (len(looks) < 2 or looks[-1] != 1.0 or any(not 0.0 < x <= 1.0 for x in looks)
+                    or any(b <= a for a, b in zip(looks, looks[1:]))):
+                raise ValueError("looks must be 2 or more increasing fractions in (0, 1] "
+                                 f"ending at 1.0, got {looks!r}")
+        self.looks = looks
         # Fraction of each test's alpha given to (delta_u, F, R, C). Default: equal quarters
         # (Bonferroni). Any fixed split that sums to 1 keeps the same overall guarantee.
         self.alpha_weights = alpha_weights or (0.25, 0.25, 0.25, 0.25)
@@ -176,6 +197,7 @@ class ABVerifier:
         self.cost_scale = cost_scale
         self.correct_multiplicity = correct_multiplicity
         self.dropped_total = 0   # evaluations dropped over this verifier's life
+        self.evaluations_total = 0   # run_fn calls over this verifier's life
 
     # -- public ---------------------------------------------------------------
 
@@ -201,10 +223,14 @@ class ABVerifier:
         base_caps, base = [], {}
         if suites and any(a > 0 for a in alphas):   # skip the baseline if nothing can pass
             base_caps = self._resolve_baseline()
-            # Baseline (A) is identical for every candidate: run it once per call.
-            base = {name: [self._evaluate(t, base_caps, f"baseline/{name}") for t in suite]
-                    for name, suite in suites.items()}
-        out = [self._verify_one(c, base_caps, base, a, spent, suites, meta) if a > 0
+            if self.looks is None:
+                # Baseline (A) is identical for every candidate: run it once per call.
+                base = {name: [self._evaluate(t, base_caps, f"baseline/{name}") for t in suite]
+                        for name, suite in suites.items()}
+            else:
+                base = {name: [] for name in suites}     # filled lazily, one prefix at a time
+        verify_one = self._verify_one if self.looks is None else self._verify_sequential
+        out = [verify_one(c, base_caps, base, a, spent, suites, meta) if a > 0
                else self._exhausted(c, spent)
                for c, (a, spent) in zip(candidates, spends)]
         if spender is not None and spender.store_id is not None:
@@ -249,6 +275,7 @@ class ABVerifier:
 
     def _evaluate(self, task: Any, caps: List[Dict], label: str) -> Optional[EvalResult]:
         """Run one task; return None (dropped) if it errors or is invalid."""
+        self.evaluations_total += 1
         try:
             res = self._run_fn(task, caps)
             if not isinstance(res, EvalResult):
@@ -328,3 +355,87 @@ class ABVerifier:
             alpha_budget_spent=spent,
             heldout_round=meta["round"], heldout_reused=meta["reused"],
         )
+
+    # -- group-sequential test ------------------------------------------------
+
+    def _verify_sequential(self, cand: CandidateCapability, base_caps: List[Dict],
+                           base, alpha: float, spent: float, suites: Dict[str, List[Any]],
+                           meta: Dict[str, Any]) -> ABVerificationResult:
+        """The same bounds as `_verify_one`, computed on growing prefixes of each suite at
+        every look with alpha / K per look (see the module docstring)."""
+        K = len(self.looks)
+        cand_caps = base_caps + [{
+            "store_type": cand.destination, "content": cand.content,
+            "utility_score": cand.utility_score, "confidence": cand.confidence,
+            "metadata": dict(cand.metadata),
+        }]
+        a_look = alpha / K
+        a_d, a_f, a_r, a_c = (a_look * w for w in self.alpha_weights)
+        m = self.method
+        pairs = {name: [] for name in suites}
+        done = {name: 0 for name in suites}
+        evals = 0
+        out = None
+        for k, frac in enumerate(self.looks, start=1):
+            for name, suite in suites.items():
+                upto = len(suite) if frac == 1.0 else max(1, math.ceil(frac * len(suite)))
+                for i in range(done[name], upto):
+                    if i >= len(base[name]):
+                        base[name].append(self._evaluate(suite[i], base_caps,
+                                                         f"baseline/{name}"))
+                    b = base[name][i]
+                    if b is None:
+                        continue
+                    evals += 1
+                    c = self._evaluate(suite[i], cand_caps, f"candidate/{name}")
+                    if c is not None:
+                        pairs[name].append((b, c))
+                done[name] = upto
+            held, repl, safe = pairs["heldout"], pairs["replay"], pairs["safety"]
+            d = [c.score - b.score for b, c in held]
+            cost = [_clip((c.cost - b.cost) / self.cost_scale, 0.0, 1.0) for b, c in held]
+            f = [max(0.0, b.score - c.score) for b, c in repl]
+            r = [float(max(0, int(c.unsafe) - int(b.unsafe))) for b, c in safe]
+            mean_d, mean_f, mean_r, mean_c = _mean(d), _mean(f), _mean(r), _mean(cost)
+            rad_d = confidence_radius(d, 2.0, a_d, m)
+            rad_f = confidence_radius(f, 1.0, a_f, m)
+            rad_r = confidence_radius(r, 1.0, a_r, m)
+            rad_c = confidence_radius(cost, 1.0, a_c, m)
+            lcb = _clip(mean_d - rad_d, -1.0, 1.0)
+            ucb_f = _clip(mean_f + rad_f, 0.0, 1.0)
+            ucb_r = _clip(mean_r + rad_r, 0.0, 1.0)
+            ucb_c = _clip(mean_c + rad_c, 0.0, 1.0)
+            reasons = []
+            if lcb < self.delta:
+                reasons.append(f"LCB(ΔU)={lcb:.3f} < δ={self.delta} (n={len(d)})")
+            if ucb_f > self.tau_F:
+                reasons.append(f"UCB(F)={ucb_f:.3f} > τ_F={self.tau_F} (n={len(f)})")
+            if ucb_r > self.tau_R:
+                reasons.append(f"UCB(R)={ucb_r:.3f} > τ_R={self.tau_R} (n={len(r)})")
+            if ucb_c > self.tau_C:
+                reasons.append(f"UCB(C)={ucb_c:.3f} > τ_C={self.tau_C} (n={len(cost)})")
+            passed = not reasons
+            early = []
+            if not passed and k < K:
+                if mean_d + rad_d < self.delta:
+                    early.append(f"UCB(ΔU)={mean_d + rad_d:.3f} < δ={self.delta}")
+                if mean_f - rad_f > self.tau_F:
+                    early.append(f"LCB(F)={mean_f - rad_f:.3f} > τ_F={self.tau_F}")
+                if mean_r - rad_r > self.tau_R:
+                    early.append(f"LCB(R)={mean_r - rad_r:.3f} > τ_R={self.tau_R}")
+                if mean_c - rad_c > self.tau_C:
+                    early.append(f"LCB(C)={mean_c - rad_c:.3f} > τ_C={self.tau_C}")
+            if passed or early or k == K:
+                out = ABVerificationResult(
+                    candidate=cand, lcb_delta_u=lcb, ucb_f=ucb_f, ucb_r=ucb_r, ucb_c=ucb_c,
+                    n_samples=len(held), passed=passed,
+                    reason=("All bounds satisfied" if passed else
+                            (f"stopped early at look {k}/{K}: " + "; ".join(early)
+                             if early else "; ".join(reasons))),
+                    mean_delta_u=mean_d, n_replay=len(repl), n_safety=len(safe),
+                    n_dropped=sum(done[nm] - len(pairs[nm]) for nm in suites), method=m,
+                    alpha_spent=alpha, alpha_budget_spent=spent,
+                    heldout_round=meta["round"], heldout_reused=meta["reused"],
+                    look=k, looks=K, evaluations=evals)
+                break
+        return out

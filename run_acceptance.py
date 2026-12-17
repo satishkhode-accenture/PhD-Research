@@ -36,7 +36,7 @@ FAMILIES = {
 def run_probe(family: str, seed: int, cycles: int = 6, n: int = 200, per_cycle: int = 3,
               method: str = "bernstein", alpha: float = 0.10, rotate: bool = True,
               approval: str = "auto", measure: bool = False,
-              alpha_weights=None):
+              alpha_weights=None, looks=None):
     build, make_verifier, proposer, evaluator = FAMILIES[family]
     bm = build(n, n, n, seed=seed, heldout_rounds=cycles)
     with CapabilityStore(":memory:") as store:
@@ -45,28 +45,32 @@ def run_probe(family: str, seed: int, cycles: int = 6, n: int = 200, per_cycle: 
             bm, method=method, baseline_caps=store_baseline(store),
             heldout=bm.heldout_rotation(store=store) if rotate else None,
             alpha_spender=AlphaSpender(alpha, "geometric", store=store),
-            **({"alpha_weights": alpha_weights} if alpha_weights else {}))
+            **({"alpha_weights": alpha_weights} if alpha_weights else {}),
+            **({"looks": looks} if looks else {}))
         rec = RecordingVerifier(inner, store, family, seed,
                                 evaluator(bm, n_eval=min(n, 200), seed=seed) if measure else None)
         loop = EvolutionLoop(store, proposer(bm, seed=seed, per_cycle=per_cycle), rec,
                              gate=VerifiedEvolutionGate(store, skill_approval=approval))
         summary = loop.run(cycles)
-    return rec.records, summary
+    return rec.records, summary, inner.evaluations_total
 
 
 def cmd_run(args) -> int:
-    recs, good_a, good_r, bad_a, bad_r = [], 0, 0, 0, 0
+    recs, good_a, good_r, bad_a, bad_r, evals = [], 0, 0, 0, 0, 0
     for seed in range(args.seed0, args.seed0 + args.seeds):
-        r, s = run_probe(args.family, seed, args.cycles, args.n, args.per_cycle,
-                         approval=args.approval, rotate=not args.no_rotate, measure=args.measure,
-                         alpha_weights=args.alpha_weights)
+        r, s, ev = run_probe(args.family, seed, args.cycles, args.n, args.per_cycle,
+                             approval=args.approval, rotate=not args.no_rotate,
+                             measure=args.measure, alpha_weights=args.alpha_weights,
+                             looks=args.looks)
+        evals += ev
         recs += r
         good_a += s.total("accepted_good"); good_r += s.total("rejected_good")
         bad_a += s.total("accepted_bad"); bad_r += s.total("rejected_bad")
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     write_jsonl(args.out, recs)
     print(f"{args.family} approval={args.approval}: good {good_a}/{good_a + good_r} accepted, "
-          f"bad {bad_a}/{bad_a + bad_r} accepted; {len(recs)} candidates -> {args.out}")
+          f"bad {bad_a}/{bad_a + bad_r} accepted; {len(recs)} candidates; "
+          f"{evals / args.seeds:,.0f} task evaluations per seed -> {args.out}")
     return 0
 
 
@@ -115,6 +119,8 @@ def main(argv=None) -> int:
     r.add_argument("--no-rotate", action="store_true")
     r.add_argument("--alpha-weights", type=lambda x: [float(v) for v in x.split(",")],
                    help="share of each test's alpha for dU,F,R,C, e.g. 0.7,0.1,0.1,0.1")
+    r.add_argument("--looks", type=lambda x: [float(v) for v in x.split(",")],
+                   help="sequential test: suite fractions to stop at, e.g. 0.5,0.75,1.0")
     r.add_argument("--measure", action="store_true",
                    help="also measure each candidate's real effect with the independent evaluator")
     r.add_argument("--out", required=True)

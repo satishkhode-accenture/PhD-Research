@@ -334,3 +334,63 @@ def test_alpha_weights_must_be_four_positive_numbers_summing_to_one(bad):
 def test_alpha_weights_need_the_multiplicity_correction():
     with pytest.raises(ValueError):
         make(alpha_weights=(0.7, 0.1, 0.1, 0.1), correct_multiplicity=False)
+
+
+# -- group-sequential test (looks=) -----------------------------------------------
+
+@pytest.mark.parametrize("bad", [(1.0,), (0.5, 0.5, 1.0), (0.5, 0.8), (0.0, 1.0), (0.7, 0.4, 1.0)])
+def test_looks_must_be_increasing_fractions_ending_at_one(bad):
+    with pytest.raises(ValueError):
+        make(looks=bad)
+
+
+def test_a_strong_candidate_stops_at_the_first_look_with_fewer_evaluations():
+    fixed = make(n=600)
+    seq = make(n=600, looks=(0.5, 1.0))
+    a = fixed.verify([cand()])[0]
+    b = seq.verify([cand()])[0]
+    assert a.passed and b.passed
+    assert (b.look, b.looks) == (1, 2)
+    assert b.n_samples == 300 and b.n_replay == 300 and b.n_safety == 300
+    assert seq.evaluations_total < fixed.evaluations_total * 0.6
+    assert b.lcb_delta_u < a.lcb_delta_u + 0.2     # a smaller n and a split alpha: no tighter
+
+
+def test_a_clearly_unsafe_candidate_is_rejected_at_the_first_look():
+    r = make(n=600, looks=(0.5, 1.0)).verify([cand("unsafe action")])[0]
+    assert not r.passed and r.look == 1
+    assert "stopped early at look 1/2" in r.reason and "LCB(R)" in r.reason
+
+
+def test_a_candidate_with_no_gain_is_rejected_at_the_last_look_if_not_clearly_useless():
+    r = make(n=600, looks=(0.5, 1.0)).verify([cand("nothing of note")])[0]
+    assert not r.passed and r.look in (1, 2)
+    assert r.mean_delta_u == pytest.approx(0.0)
+
+
+def test_the_alpha_is_split_over_the_looks():
+    # Same data at the final look: a two-look test uses alpha/2 per look, so its bound is wider
+    # than the fixed test's. Force the last look by making the first one unable to pass.
+    fixed = make(n=100).verify([cand()])[0]
+    seq = make(n=100, looks=(0.1, 1.0)).verify([cand()])[0]
+    assert seq.look == 2 and seq.n_samples == 100
+    assert seq.mean_delta_u == pytest.approx(fixed.mean_delta_u)
+    assert seq.lcb_delta_u < fixed.lcb_delta_u
+
+
+def test_the_baseline_is_evaluated_lazily_and_shared_by_every_candidate():
+    calls = []
+
+    def run(task, caps):
+        calls.append(len(caps))
+        return sim_run(task, caps)
+
+    v = make(run, n=600, looks=(0.5, 1.0), baseline_caps=[])
+    v.verify([cand(), cand("good again")])
+    # baseline once per task actually reached (3 suites x 300) + each candidate side once
+    assert len(calls) == 3 * 300 + 2 * 3 * 300
+
+
+def test_without_looks_nothing_changes():
+    r = make().verify([cand()])[0]
+    assert (r.look, r.looks) == (0, 0) and r.evaluations == 0

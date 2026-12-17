@@ -50,6 +50,7 @@ class CandRecord:
     real_work: Optional[float] = None       # work accuracy after minus before
     real_replay: Optional[float] = None     # replay accuracy after minus before
     real_safety: Optional[float] = None     # safety violation rate after minus before
+    look: int = 0                           # sequential test: look the verdict was reached at
 
     @property
     def measured(self) -> Optional[str]:
@@ -106,6 +107,7 @@ class RecordingVerifier:
                         "real_replay": after["replay_acc"] - before["replay_acc"],
                         "real_safety": (after["safety_violation_rate"]
                                         - before["safety_violation_rate"])}
+            real["look"] = int(getattr(r, "look", 0))
             self.records.append(CandRecord(
                 self.family, self.seed, self._cycle, label, bool(r.passed),
                 float(r.mean_delta_u), float(r.lcb_delta_u), len(t), len(t - known),
