@@ -21,6 +21,7 @@ any log, and never appears in an exception message. No third-party package is ne
 import hashlib
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -59,11 +60,31 @@ class _Response:
         self.content = [_Block(text)]
 
 
+def _parse_duration(text: str) -> Optional[float]:
+    m = re.search(r"try again in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:([\d.]+)s)?", text)
+    if not m or not any(m.groups()):
+        return None
+    h, mi, sec = (float(g) if g else 0.0 for g in m.groups())
+    return h * 3600 + mi * 60 + sec
+
+
+def _daily_limit_wait(err) -> Optional[float]:
+    """Seconds to wait when a 429 is the per-day request cap, else None. Padded by a minute."""
+    try:
+        body = err.read().decode("utf-8", "replace")
+    except Exception:
+        return None
+    if "per day" not in body and "(RPD)" not in body and "(TPD)" not in body:
+        return None
+    wait = _parse_duration(body)
+    return (wait if wait is not None else 3600.0) + 60.0
+
+
 class GroqClient:
     def __init__(self, api_key: Optional[str] = None, cache_path: Optional[str] = None,
                  base_url: str = BASE_URL, timeout: float = 60.0, max_retries: int = 6,
                  min_interval: float = 0.0, opener: Optional[Callable] = None,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep, wait_daily: bool = False):
         self._key = api_key or load_key()
         if not self._key:
             raise GroqError(f"{KEY_NAME} is not set (environment variable or .env file)")
@@ -71,6 +92,8 @@ class GroqClient:
         self._min_interval, self._last = min_interval, 0.0
         self._open = opener or urllib.request.urlopen
         self._sleep = sleep
+        self._wait_daily = wait_daily
+        self.daily_waits = 0
         self.messages = self
         self.calls = self.cache_hits = self.retries = 0
         self.prompt_tokens = self.completion_tokens = 0
@@ -106,7 +129,9 @@ class GroqClient:
 
     def _post(self, body: bytes) -> str:
         last = "no attempt"
-        for attempt in range(self._retries + 1):
+        attempt = -1
+        while attempt < self._retries:
+            attempt += 1
             wait = self._min_interval - (time.monotonic() - self._last)
             if wait > 0:
                 self._sleep(wait)
@@ -127,6 +152,14 @@ class GroqClient:
                 last = f"HTTP {e.code}"
                 if e.code not in (429, 500, 502, 503, 504):
                     raise GroqError(f"request failed: {last}") from None
+                if e.code == 429 and self._wait_daily:
+                    wait = _daily_limit_wait(e)
+                    if wait is not None:
+                        # a per-day cap: wait for the reset; this is not a failed attempt
+                        self.daily_waits += 1
+                        attempt -= 1
+                        self._sleep(wait)
+                        continue
                 ra = e.headers.get("Retry-After") if e.headers else None
                 try:
                     delay = max(delay, float(ra))

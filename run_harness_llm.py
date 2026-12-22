@@ -69,7 +69,8 @@ class CappedClient:
 def make_client(args):
     if args.provider == "groq":
         os.makedirs(os.path.dirname(args.cache) or ".", exist_ok=True)
-        return GroqClient(cache_path=args.cache, min_interval=args.min_interval)
+        return GroqClient(cache_path=args.cache, min_interval=args.min_interval,
+                          wait_daily=args.wait_daily_limit)
     import anthropic
     return anthropic.Anthropic()
 
@@ -108,6 +109,8 @@ def main(argv=None) -> int:
     ap.add_argument("--max-tokens", type=int, default=None,
                     help="reply token cap (default 512 for gpt-oss reasoning models, which return "
                          "an empty reply if reasoning uses the cap; else 64)")
+    ap.add_argument("--wait-daily-limit", action="store_true",
+                    help="on a per-day request cap (HTTP 429), sleep until it resets instead of failing")
     ap.add_argument("--n", type=int, default=110, help="tasks per suite")
     ap.add_argument("--method", default="bernstein", choices=("hoeffding", "bernstein"))
     ap.add_argument("--candidates", default=DEFAULT_CANDIDATES)

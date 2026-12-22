@@ -80,6 +80,31 @@ def test_429_is_retried_after_retry_after_then_succeeds():
     assert c.retries == 1 and sleeps and sleeps[-1] >= 7
 
 
+def _rpd(msg="Rate limit reached ... on requests per day (RPD): Limit 100, Used 100. Please try again in 14m22.5s. Need more tokens?"):
+    return urllib.error.HTTPError("http://x", 429, "err", {}, io.BytesIO(msg.encode()))
+
+
+def test_a_daily_cap_waits_for_the_reset_when_asked_and_is_not_a_failed_attempt():
+    errs = [_rpd() for _ in range(9)]          # more than the retry budget
+    c, op, sleeps = client(*errs, Resp("ok"), max_retries=2, wait_daily=True)
+    assert c.create("m", 16, MSG).content[0].text == "ok"
+    assert c.daily_waits == 9 and all(abs(w - (14 * 60 + 22.5 + 60)) < 1e-6 for w in sleeps)
+
+
+def test_a_daily_cap_without_the_flag_still_gives_up():
+    c, op, sleeps = client(*[_rpd() for _ in range(3)], max_retries=2)
+    with pytest.raises(GroqError):
+        c.create("m", 16, MSG)
+    assert c.daily_waits == 0
+
+
+def test_a_per_minute_429_is_not_treated_as_a_daily_cap():
+    c, op, sleeps = client(_rpd("Rate limit reached on tokens per minute (TPM). Please try again in 3s."), Resp("ok"),
+                           wait_daily=True)
+    assert c.create("m", 16, MSG).content[0].text == "ok"
+    assert c.daily_waits == 0 and c.retries == 1
+
+
 def test_a_client_error_is_not_retried_and_never_shows_the_key():
     c, op, _ = client(http_error(401))
     with pytest.raises(GroqError) as e:
