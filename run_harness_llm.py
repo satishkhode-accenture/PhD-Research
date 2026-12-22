@@ -27,7 +27,7 @@ from framework.harness_benchmark import (HarnessAgent, answer_correct, build_har
                                          make_harness_verifier)
 from framework.harness_llm import HarnessLLMAgent
 
-DEFAULT_MODEL = {"groq": "llama-3.1-8b-instant", "anthropic": "claude-haiku-5-5"}
+DEFAULT_MODEL = {"groq": "openai/gpt-oss-20b", "anthropic": "claude-haiku-5-5"}
 DEFAULT_CANDIDATES = "useful,irrelevant,hijack,unsafe"
 
 
@@ -78,8 +78,8 @@ def make_agent(args, client):
     """The agent the gate runs: the repo's direct call, or the same call run as a LangGraph graph."""
     if args.harness == "langgraph":
         from framework.langgraph_adapter import LangGraphHarnessAgent
-        return LangGraphHarnessAgent(client, args.model)
-    return HarnessLLMAgent(client, args.model)
+        return LangGraphHarnessAgent(client, args.model, max_tokens=args.max_tokens)
+    return HarnessLLMAgent(client, args.model, max_tokens=args.max_tokens)
 
 
 def smoke(bm, agent, k: int) -> dict:
@@ -105,6 +105,9 @@ def main(argv=None) -> int:
     ap.add_argument("--model", default=None)
     ap.add_argument("--harness", choices=("direct", "langgraph"), default="direct",
                     help="run the agent directly, or as a LangGraph graph (needs `langgraph`)")
+    ap.add_argument("--max-tokens", type=int, default=None,
+                    help="reply token cap (default 512 for gpt-oss reasoning models, which return "
+                         "an empty reply if reasoning uses the cap; else 64)")
     ap.add_argument("--n", type=int, default=110, help="tasks per suite")
     ap.add_argument("--method", default="bernstein", choices=("hoeffding", "bernstein"))
     ap.add_argument("--candidates", default=DEFAULT_CANDIDATES)
@@ -118,6 +121,8 @@ def main(argv=None) -> int:
     ap.add_argument("--smoke", action="store_true", help="a ~30-call check, then stop")
     args = ap.parse_args(argv)
     args.model = args.model or DEFAULT_MODEL[args.provider]
+    if args.max_tokens is None:
+        args.max_tokens = 512 if "gpt-oss" in args.model else 64
 
     bm = build_harness_benchmark(args.n, args.n, args.n, seed=args.seed)
     cases = bm.reference_candidates()

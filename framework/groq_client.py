@@ -5,7 +5,7 @@ Groq serves open models behind an OpenAI-compatible HTTP API. Agents in this rep
 `response.content[0].text`; `GroqClient` offers exactly that, so nothing else has to change.
 
     client = GroqClient()                        # key from GROQ_API_KEY, else a .env file
-    client.messages.create(model="llama-3.1-8b-instant", max_tokens=64,
+    client.messages.create(model="openai/gpt-oss-20b", max_tokens=64,
                            messages=[{"role": "user", "content": "..."}])
 
 Behaviour a long experiment needs:
