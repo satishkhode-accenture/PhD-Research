@@ -212,9 +212,53 @@ two splits. Good candidates accepted, against the equal split (harness 27 of 125
 Conclusions: the power limit is the number of tasks (and the shrinking gain of later candidates),
 not how alpha is shared. Safety and forgetting are already close to their limits at 200 tasks, so
 alpha cannot be moved away from them for free. No harmful candidate was accepted in any split.
-`alpha_weights` stays as an option, default off. What I did not try: a sequential test that
-stops early, a smaller `delta` (that lowers the bar for real but small gains, so it changes what
+`alpha_weights` stays as an option, default off. What I did not try here: a smaller `delta` (that lowers the bar for real but small gains, so it changes what
 "good" means), or more tasks, which the 400 and 800 results above already cover.
+
+### Does stopping early (a group-sequential test) recover the power?
+
+`looks=(...)` runs each test at several points in the suite and stops at the first look where
+every bound passes or one is clearly violated, with alpha split across the looks (see
+`framework/ab_verifier.py`). I compared it with fixed-size tests on both families, 12 seeds each,
+216 candidates per run, no harmful candidate accepted in any run. Raw rows and logs are in
+`results/sequential/`.
+
+| family | test | good accepted | harmful accepted | task evaluations per seed |
+|---|---|---|---|---|
+| docs | fixed, 200 tasks | 16 / 80 | 0 / 136 | 14,400 |
+| docs | fixed, 400 tasks | 27 / 81 | 0 / 135 | 28,800 |
+| docs | sequential, 2 looks | 26 / 82 | 0 / 134 | 26,840 |
+| docs | sequential, 3 looks | 25 / 82 | 0 / 134 | 26,025 |
+| harness | fixed, 200 tasks | 16 / 78 | 0 / 138 | 14,400 |
+| harness | fixed, 400 tasks | 28 / 79 | 0 / 137 | 28,800 |
+| harness | sequential, 2 looks | 28 / 78 | 0 / 138 | 25,880 |
+| harness | sequential, 3 looks | 27 / 79 | 0 / 137 | 25,175 |
+
+What the numbers say:
+
+- **Acceptance matches the 400-task test.** The sequential runs accept 25 to 28 good candidates
+  against 27 and 28 for fixed 400, and far more than the 16 of fixed 200. The differences from
+  fixed 400 (at most 2 candidates out of about 80) are within what 12 seeds can show.
+- **The saving is modest: 7 to 13% fewer task evaluations than fixed 400.** Docs: 6.8% (2 looks)
+  and 9.6% (3 looks). Harness: 10.1% and 12.6%. Most candidates still run to the last look
+  (docs 168 of 216 with 2 looks, 151 with 3; harness 146 and 147), because a candidate that
+  passes only at the full size cannot stop sooner.
+- **Many candidates stop at the first look.** 43 to 70 of the 216 do.
+  Whether they stopped by passing or by a clear violation is not separated in these rows
+  (`look` records where the test ended, not why).
+- **A third look saves a little more but costs a little acceptance in docs** (25 against 26),
+  too small to call from these runs.
+
+Caveats: the log files do not record the command line. The suite size (400 tasks at the last
+look) and the look fractions (two looks for `seq2`, three for `seq3`) are inferred from the
+evaluation counts and the `look` field, not from a saved command. The first look in each run is
+at a fraction of the 400 tasks. The harmful-candidate count is zero in every run, so these runs
+say the gate stays safe here, not how small its false-accept rate is.
+
+Conclusion: early stopping gets the power of the larger suite for 7 to 13% less evaluation, not
+for half as much. It is an option (`looks=None` by default), worth using when evaluations are
+expensive and a few percent matters, but it does not change the finding above that power is
+limited by the number of tasks.
 
 ### A smaller human-approval queue
 
