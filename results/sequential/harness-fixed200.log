@@ -1,0 +1,1 @@
+harness approval=auto: good 16/78 accepted, bad 0/138 accepted; 216 candidates; 14,400 task evaluations per seed -> results/sequential/harness-fixed200.jsonl
