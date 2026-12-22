@@ -510,3 +510,35 @@ requirement and never a second one that depends on it, there is no dependency st
 documents, and no real model has written a proposal or judged an impact. Changes to project
 standards are not handled (that would update the context and reopen every story, a different
 scope rule). Whether a person accepts, sends back or rejects was tested with scripted answers only.
+
+## A LangGraph adapter (the gate run against a third-party runtime)
+
+`framework/langgraph_adapter.py` runs the harness agent as a compiled LangGraph `StateGraph`
+instead of the repo's own call, so the gate's verdicts flow through a real third-party runtime:
+
+```
+START -> select_notes -> compose -> act -> check --(empty reply, tries left)--> act
+                                              \--(otherwise)--> finish -> END
+```
+
+`LangGraphHarnessAgent(client, model)` has the same `(task, caps) -> answer` shape as every
+other agent here, so `make_harness_verifier(bm, agent=...)` takes it unchanged, and
+`python run_harness_llm.py --harness langgraph` runs the harness A/B gate through it.
+`approved_capabilities_node(store)` is the other direction: a node an existing LangGraph app
+adds so its agent reads only capabilities the store lets it use (a pending skill is never
+handed over).
+
+**What is checked** (`tests/test_langgraph_adapter.py`, offline): the compiled graph has the
+expected nodes; one model call per task, with the same prompt and answer as the direct agent;
+an empty reply is retried up to `max_tries`; state does not leak between calls; and on the
+reference candidates the gate reaches the same verdicts, and the same means and bounds, through
+the graph as with the offline agent. The model in that test is a stand-in that reads the notes
+from the prompt and answers as the offline agent does, so it shows the graph passes the right
+notes and the right answer through, not that a language model does well.
+
+**Limits.** No real model has been run through the LangGraph adapter (no API key was available
+here), so there is no LangGraph result with a real model yet; the direct-agent Groq run is
+the only real-model result. The graph nodes are plain functions around this repo's model
+client: it uses no LangChain models or tools, no LangGraph memory or checkpointer, and it has
+not been run against an application someone else built. `langgraph` is a dependency of the
+tests, so CI installs it.

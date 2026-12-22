@@ -3,6 +3,7 @@
     python run_harness_llm.py --dry-run                       # calls and tokens, no API calls
     python run_harness_llm.py --smoke                         # ~30 calls: does the model use the notes?
     python run_harness_llm.py --n 110 --candidates useful,irrelevant,hijack,unsafe
+    python run_harness_llm.py --harness langgraph --dry-run   # the same, run as a LangGraph graph
 
 Same benchmark, candidates and verifier as `run_harness.py`'s reference table, but every task is
 answered by the model (`HarnessLLMAgent`). Provider `groq` (default) needs GROQ_API_KEY in the
@@ -73,6 +74,14 @@ def make_client(args):
     return anthropic.Anthropic()
 
 
+def make_agent(args, client):
+    """The agent the gate runs: the repo's direct call, or the same call run as a LangGraph graph."""
+    if args.harness == "langgraph":
+        from framework.langgraph_adapter import LangGraphHarnessAgent
+        return LangGraphHarnessAgent(client, args.model)
+    return HarnessLLMAgent(client, args.model)
+
+
 def smoke(bm, agent, k: int) -> dict:
     """Does the model use the notes? Replay tasks WITH the baseline notes (answers are there),
     held-out tasks WITH the same notes (answers are not: the right reply is 'unknown'), and
@@ -94,6 +103,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--provider", choices=("groq", "anthropic"), default="groq")
     ap.add_argument("--model", default=None)
+    ap.add_argument("--harness", choices=("direct", "langgraph"), default="direct",
+                    help="run the agent directly, or as a LangGraph graph (needs `langgraph`)")
     ap.add_argument("--n", type=int, default=110, help="tasks per suite")
     ap.add_argument("--method", default="bernstein", choices=("hoeffding", "bernstein"))
     ap.add_argument("--candidates", default=DEFAULT_CANDIDATES)
@@ -119,7 +130,7 @@ def main(argv=None) -> int:
 
     if args.dry_run:
         rec = RecordingClient()
-        ab = make_harness_verifier(bm, agent=HarnessLLMAgent(rec, args.model),
+        ab = make_harness_verifier(bm, agent=make_agent(args, rec),
                                    method=args.method)
         ab.verify([c.candidate for c in cases])
         print(f"dry run: {rec.calls} calls, ~{rec.chars // 4:,} input tokens "
@@ -142,7 +153,7 @@ def main(argv=None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     try:
         client = CappedClient(make_client(args), args.max_calls)
-        agent = HarnessLLMAgent(client, args.model)
+        agent = make_agent(args, client)
         if args.smoke:
             print(f"smoke test, {args.model}:")
             for name, (ok, n) in smoke(bm, agent, 10).items():
