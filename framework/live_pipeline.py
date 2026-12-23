@@ -192,7 +192,8 @@ def run_live(seed: int = 0, cycles: int = 3, n: int = 200, groups: int = 1,
              method: str = "bernstein", alpha: float = 0.10, rotate: bool = True,
              db: str = ":memory:", llm_client=None, agent: Optional[Callable] = None,
              quarantine_depth: int = 0, rounds: Optional[int] = None,
-             on_cycle=None, screen_suites: Optional[str] = None) -> LiveResult:
+             on_cycle=None, screen_suites: Optional[str] = None,
+             desks_factory: Optional[Callable] = None) -> LiveResult:
     """One run of the real pipeline. Each cycle the harness works on
     `groups * group_size` fresh tasks; every `group_size` tasks it proposes
     candidates (so a batch is one candidate per destination), and the loop
@@ -212,7 +213,11 @@ def run_live(seed: int = 0, cycles: int = 3, n: int = 200, groups: int = 1,
     replay tasks; the final test always uses the first `n` of each, and the screen uses
     the same `n` ("shared", the selection-bias setup) or the other `n` ("separate", so
     the pieces are not picked on the data that then judges the merge). The two differ
-    from None only in the draw of safety tasks, so compare them with each other."""
+    from None only in the draw of safety tasks, so compare them with each other.
+
+    `desks_factory(store)` returns a `PipelineDesks`; if given, the harness records each
+    task's outcome against the capabilities in use, and the loop runs the desks (skill
+    reviews, monitor, rollback proposals) at the end of every cycle."""
     if rounds is None:
         rounds = cycles * groups * (2 if quarantine_depth > 0 else 1)
     if group_size is None:
@@ -226,7 +231,8 @@ def run_live(seed: int = 0, cycles: int = 3, n: int = 200, groups: int = 1,
             bm.seed_store(store)
         world = LiveWorld(bm, agent, seed, poison_rate, conflict_rate)
         harness = AgentHarness(llm_client, store, agent_fn=world.agent_fn,
-                               verbose=False, skill_approval="auto")
+                               verbose=False, skill_approval="auto",
+                               observe=desks_factory is not None)
         spender = AlphaSpender(alpha, "geometric", store=store)
         verifier = make_ab_verifier(
             bm, agent=agent, method=method, baseline_caps=store_baseline(store),
@@ -284,7 +290,8 @@ def run_live(seed: int = 0, cycles: int = 3, n: int = 200, groups: int = 1,
         initial = evaluator(store)
 
         loop = EvolutionLoop(store, propose, top, evaluator=evaluator,
-                             on_cycle=on_cycle)
+                             on_cycle=on_cycle,
+                             desks=desks_factory(store) if desks_factory else None)
         summary = loop.run(cycles)
     return LiveResult(summary, world, harness, initial, rows,
                       top if quarantine_depth > 0 else None)

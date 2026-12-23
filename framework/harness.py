@@ -50,6 +50,10 @@ class AgentHarness:
       elicitor: an `elicitation.Elicitor`; if given, a person is asked about each
                  distilled candidate before it is verified (see `review_pending`
                  for the approval step).
+      observe: record each task's outcome against every capability in use, for the
+                 post-deployment monitor (`framework/monitoring.py`). A task succeeds
+                 when its reward is at least `success_threshold`; `violation_fn(task,
+                 action, outcome) -> bool` marks a safety violation. Off by default.
     """
 
     def __init__(
@@ -65,6 +69,9 @@ class AgentHarness:
         verifier=None,
         skill_approval: str = "human",
         elicitor=None,
+        observe: bool = False,
+        success_threshold: float = 0.5,
+        violation_fn: Callable = None,
     ):
         if not self._valid_reward(default_reward):
             raise ValueError(f"default_reward must be in [0, 1], got {default_reward!r}")
@@ -86,6 +93,8 @@ class AgentHarness:
 
         self._agent_fn = agent_fn or self._default_agent_fn
         self.elicitor = elicitor
+        self._observe, self._success_threshold = observe, float(success_threshold)
+        self._violation_fn = violation_fn
         self.skipped_candidates = []      # candidates a person chose not to verify
 
         # Counters for degraded LLM behaviour (so it is visible, not silent)
@@ -99,6 +108,11 @@ class AgentHarness:
         """Run one agent step: query agent, collect experience."""
         caps = self._store.get_active_capabilities()   # no unapproved skills
         action, outcome, reward = self._agent_fn(task, caps)
+        if self._observe:
+            from .monitoring import observe_task
+            violation = bool(self._violation_fn(task, action, outcome)) if self._violation_fn else False
+            observe_task(self._store, caps, reward >= self._success_threshold, violation,
+                         task_id=task[:120])
         exp = self.collector.collect(task, action, outcome, reward)
         self._log(f"  [Collector] task={task!r} reward={reward:.2f}")
         return exp

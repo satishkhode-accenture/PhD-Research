@@ -54,6 +54,9 @@ class CycleRecord:
     store_size: int = 0          # capabilities in the store after the cycle
     metrics: Dict[str, float] = field(default_factory=dict)
     seconds: float = 0.0
+    reviews_waiting: int = 0     # skills paused for a person (with `desks`)
+    alarms: int = 0              # monitor alarms raised this cycle (with `desks`)
+    rollbacks_proposed: int = 0  # rollbacks paused for a person (with `desks`)
 
 
 @dataclass
@@ -87,7 +90,8 @@ class EvolutionLoop:
                  label_fn: Optional[Callable[[CandidateCapability], Optional[str]]] = None,
                  log_path: Optional[str] = None,
                  on_cycle: Optional[Callable[[CycleRecord], None]] = None,
-                 patience: Optional[int] = None, key: str = "evolution_loop"):
+                 patience: Optional[int] = None, key: str = "evolution_loop",
+                 desks=None):
         self._store = store
         self._proposer = proposer
         self._verifier = verifier
@@ -98,6 +102,7 @@ class EvolutionLoop:
         self._on_cycle = on_cycle
         self._patience = patience
         self._key = key
+        self._desks = desks      # a PipelineDesks: review desk, monitor, rollback desk
 
     @property
     def cycles_done(self) -> int:
@@ -164,6 +169,11 @@ class EvolutionLoop:
         rec.store_size = len(self._store.get_capabilities())
         if self._evaluator is not None:
             rec.metrics = dict(self._evaluator(self._store))
+        if self._desks is not None:
+            info = self._desks.after_cycle()
+            rec.reviews_waiting = len(info["awaiting_review"])
+            rec.alarms = len(info["alarms"])
+            rec.rollbacks_proposed = len(info["rollbacks_proposed"])
         rec.seconds = time.monotonic() - t0
 
         self._store.set_meta(self._key, {"cycles_done": cycle})

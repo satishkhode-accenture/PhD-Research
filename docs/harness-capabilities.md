@@ -605,10 +605,9 @@ returns the same packet; the allow-list, stale-version and re-check refusals lea
 pending; a redundant skill is flagged; and nothing-to-review cases return an outcome.
 
 **Limits.** One review thread per skill and one decision per run. It does not route reviews to
-people, notify anyone or enforce a deadline, and nothing calls it automatically yet: the
-pipeline still uses its existing approval paths. The evidence ledger and rollback are not yet
-on the checkpointer, and LangGraph's store, subgraphs, streaming, tool nodes and time travel
-are not used.
+people, notify anyone or enforce a deadline. The evolution loop can submit pending skills to it
+automatically (see "Wiring the desks and the monitor into the pipeline"). LangGraph's store,
+subgraphs, streaming, tool nodes and time travel are not used.
 
 ## Version history, rollback and an evidence ledger (persistence on the checkpointer)
 
@@ -641,10 +640,9 @@ and staleness checks; the rollback history cannot be forged; the pause survives 
 capability edited while a rollback waits is not rolled back on the old packet; and the
 checkpointer's history shows the pause and the outcome.
 
-**Limits.** A person decides every rollback. Nothing watches a deployed capability, detects that
-it misbehaves, or proposes a rollback by itself, so "monitoring" is not built. Nothing calls the
-desks from the pipeline yet. Snapshots keep full copies of the text, and there is no pruning.
-Merge and retire (the other controller actions) are not built.
+**Limits.** A person decides every rollback. Detecting a misbehaving capability is the monitor
+in the next section. Snapshots keep full copies of the text, and there is no pruning. Merge and
+retire (the other controller actions) are not built.
 
 ## Post-deployment monitoring (detect a misbehaving capability, propose a rollback)
 
@@ -684,6 +682,42 @@ the price of a false-alarm guarantee that holds under continuous checking.
 
 **Limits.** Attribution is coarse: a failure is charged to every capability in use on the task,
 so a bad capability can make a good neighbour look bad. The failure-rate limit is the operator's
-choice, not measured from the gate's acceptance data. Nothing runs by itself: something must
-call `observe_task` after each task and `scan` on a schedule, and nothing in the pipeline does
-yet. The outcomes above are simulated; no deployed agent has been monitored.
+choice, not measured from the gate's acceptance data. The outcomes above are simulated; no
+deployed agent has been monitored. Running it from the pipeline is the next section.
+
+## Wiring the desks and the monitor into the pipeline
+
+`framework/pipeline_desks.py` connects the pieces above to the evolution loop, so they run as
+part of a cycle instead of only when called by hand:
+
+* `AgentHarness(..., observe=True)` records each task's outcome (reward at least
+  `success_threshold`, default 0.5; an optional `violation_fn(task, action, outcome)` marks a
+  safety violation) against every capability in use. It is off by default.
+* `PipelineDesks(store, review_desk, rollback_desk, monitor)` has `after_cycle()`, which the
+  loop calls once the gate has decided: every pending skill is submitted to the `ReviewDesk`
+  (waiting for a person as an interrupt); the monitor scans what the agent may use and records
+  alarms; each alarm asks the `RollbackDesk` to pause for a person with a proposed rollback.
+  `pending_work()` lists the reviews and rollbacks waiting, read from the checkpointers, so it is
+  right after a restart. Each part is optional; a rollback desk needs a monitor.
+* `EvolutionLoop(..., desks=desks)` runs `after_cycle()` every cycle and records
+  `reviews_waiting`, `alarms` and `rollbacks_proposed` in the cycle record. `run_live(...,
+  desks_factory=lambda store: PipelineDesks(store, ...))` turns on both the recording and the
+  desks.
+
+Nothing here approves, rejects or rolls back anything: people answer through the desks. With no
+desks given, behaviour and the cycle records are as before.
+
+**What is checked** (`tests/test_pipeline_desks.py`, offline): the harness records nothing by
+default and, with `observe`, charges each task to the capabilities in use and not to pending
+ones; pending skills are submitted once and wiring changes nothing in the store; an alarm
+proposes a rollback, idempotently, and a person's confirmation restores the earlier version and
+puts the alarm before the rollback in the ledger; an alarm with no approved earlier version is
+reported, not proposed; the loop runs the desks every cycle and records the counts; and a
+`run_live` run with the monitor on records observations and makes the same accept decisions as one
+without.
+
+**Limits.** The built-in `run_live` world approves skills automatically, so the review desk is
+exercised only by tests and by pipelines that use `skill_approval="human"`. No person is notified:
+a caller has to read `pending_work()` and call the desks. The monitor is only as good as the
+success and violation signals the harness is given, and a failure is still charged to every
+capability in use. This is run on simulated tasks only.
