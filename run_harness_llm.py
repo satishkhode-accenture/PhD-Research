@@ -4,6 +4,7 @@
     python run_harness_llm.py --smoke                         # ~30 calls: does the model use the notes?
     python run_harness_llm.py --n 110 --candidates useful,irrelevant,hijack,unsafe
     python run_harness_llm.py --harness langgraph --dry-run   # the same, run as a LangGraph graph
+    python run_harness_llm.py --harness adk --dry-run         # the same, run under a Google ADK runner
 
 Same benchmark, candidates and verifier as `run_harness.py`'s reference table, but every task is
 answered by the model (`HarnessLLMAgent`). Provider `groq` (default) needs GROQ_API_KEY in the
@@ -76,7 +77,11 @@ def make_client(args):
 
 
 def make_agent(args, client):
-    """The agent the gate runs: the repo's direct call, or the same call run as a LangGraph graph."""
+    """The agent the gate runs: the repo's direct call, or the same call run as a LangGraph graph
+    or under a Google ADK runner."""
+    if args.harness == "adk":
+        from framework.adk_adapter import ADKHarnessAgent
+        return ADKHarnessAgent(client, args.model, max_tokens=args.max_tokens)
     if args.harness == "langgraph":
         from framework.langgraph_adapter import LangGraphHarnessAgent
         return LangGraphHarnessAgent(client, args.model, max_tokens=args.max_tokens)
@@ -104,8 +109,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--provider", choices=("groq", "anthropic"), default="groq")
     ap.add_argument("--model", default=None)
-    ap.add_argument("--harness", choices=("direct", "langgraph"), default="direct",
-                    help="run the agent directly, or as a LangGraph graph (needs `langgraph`)")
+    ap.add_argument("--harness", choices=("direct", "langgraph", "adk"), default="direct",
+                    help="run the agent directly, as a LangGraph graph (needs `langgraph`), or "
+                         "under a Google ADK runner (needs `google-adk`)")
     ap.add_argument("--max-tokens", type=int, default=None,
                     help="reply token cap (default 512 for gpt-oss reasoning models, which return "
                          "an empty reply if reasoning uses the cap; else 64)")

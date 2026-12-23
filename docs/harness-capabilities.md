@@ -542,3 +542,33 @@ the only real-model result. The graph nodes are plain functions around this repo
 client: it uses no LangChain models or tools, no LangGraph memory or checkpointer, and it has
 not been run against an application someone else built. `langgraph` is a dependency of the
 tests, so CI installs it.
+
+## An ADK adapter (the gate run under Google's Agent Development Kit)
+
+`framework/adk_adapter.py` runs the harness agent as a real ADK `LlmAgent` under an ADK
+`InMemoryRunner`, the second third-party runtime after LangGraph:
+
+```
+prompt (same as the direct agent) -> InMemoryRunner -> LlmAgent -> ClientLlm -> client
+```
+
+`ClientLlm` is an ADK `BaseLlm` whose one model turn is a `client.messages.create` call, so the
+Groq client, the Anthropic client or a test stub all work, and ADK's session, event and runner
+machinery sits between the gate and the model. Each call gets a fresh session. An empty reply is
+retried up to `max_tries`, as in the LangGraph adapter. `ADKHarnessAgent(client, model)` has the
+same `(task, caps) -> answer` shape as every other agent here, and
+`python run_harness_llm.py --harness adk` runs the harness A/B gate through it.
+
+**What is checked** (`tests/test_adk_adapter.py`, offline): the agent and runner are ADK
+objects; one model call per task with the same prompt and answer as the direct agent; an empty
+reply is retried up to `max_tries`; state does not leak between calls; and on the reference
+candidates the gate reaches the same verdicts, and the same means and bounds, through ADK as
+with the offline agent. As with LangGraph, the model in that test is a stand-in that reads the
+notes from the prompt, so it shows ADK passes the right notes and answer through, not that a
+language model does well.
+
+**Limits.** No real model has been run through the ADK adapter, and it does not use Gemini. The
+agent has no tools, sub-agents or ADK memory service, and it has not been run against an ADK
+application someone else built. So this shows the gate can sit behind a second runtime; it does
+not show portability of results across harnesses with a real model. `google-adk` is a dependency
+of the tests, so CI installs it.
