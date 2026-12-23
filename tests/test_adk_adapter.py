@@ -122,3 +122,21 @@ def test_the_gate_reaches_the_expected_verdicts_through_adk():
         assert (g.passed, g.mean_delta_u, g.ucb_f, g.ucb_r) == \
                (o.passed, o.mean_delta_u, o.ucb_f, o.ucb_r), case.name
     assert agent.calls_per_invoke and set(agent.calls_per_invoke) == {1}
+
+
+def test_the_runner_flag_gives_the_same_dry_run_through_adk(capsys):
+    import run_harness_llm
+    outs = []
+    for harness in ("direct", "adk"):
+        assert run_harness_llm.main(["--dry-run", "--n", "40", "--harness", harness]) == 0
+        outs.append(capsys.readouterr().out)
+    assert outs[0] == outs[1] and "dry run: 600 calls" in outs[0]
+
+
+def test_the_runner_builds_an_adk_agent_with_the_chosen_model_and_token_cap():
+    import argparse
+    import run_harness_llm
+    args = argparse.Namespace(harness="adk", model="some-model", max_tokens=512)
+    agent = run_harness_llm.make_agent(args, FakeClient("architect"))
+    assert isinstance(agent, ADKHarnessAgent)
+    assert agent.agent.model.model == "some-model" and agent.agent.model.max_tokens == 512
