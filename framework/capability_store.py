@@ -138,6 +138,19 @@ class CapabilityStore:
                 created_at      REAL NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS capability_versions (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                capability_id   INTEGER NOT NULL,
+                version         INTEGER NOT NULL,
+                content         TEXT NOT NULL,
+                utility_score   REAL NOT NULL,
+                confidence      REAL NOT NULL,
+                approved        INTEGER NOT NULL,
+                metadata        TEXT NOT NULL DEFAULT '{}',
+                reason          TEXT NOT NULL,
+                created_at      REAL NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS meta (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL      -- JSON
@@ -147,6 +160,7 @@ class CapabilityStore:
             CREATE INDEX IF NOT EXISTS idx_exp_created ON experiences(created_at);
             CREATE INDEX IF NOT EXISTS idx_exp_class ON experiences(utility_class);
             CREATE INDEX IF NOT EXISTS idx_evo_candidate ON evolution_log(candidate_id);
+            CREATE INDEX IF NOT EXISTS idx_ver_cap ON capability_versions(capability_id, version);
         """)
         self._conn.commit()
 
@@ -198,7 +212,9 @@ class CapabilityStore:
                  json.dumps(metadata or {}), int(approved))
             )
             self._conn.commit()
-            return cur.lastrowid
+            cap_id = cur.lastrowid
+        self._snapshot(cap_id, "created")
+        return cap_id
 
     def get_capability(self, capability_id: int) -> Optional[Dict]:
         with self._lock:
@@ -275,7 +291,7 @@ class CapabilityStore:
 
     @staticmethod
     def _check_reserved(metadata):
-        bad = set(metadata or {}) & {"approval_history", "approval_status"}
+        bad = set(metadata or {}) & {"approval_history", "approval_status", "rollback_history"}
         if bad:
             raise ValueError(f"{sorted(bad)} can only be changed through review_capability")
 
@@ -378,6 +394,7 @@ class CapabilityStore:
                 "UPDATE capabilities SET approved=?, metadata=?, updated_at=? WHERE id=?",
                 (int(approve), json.dumps(meta), _now(), capability_id))
             self._conn.commit()
+            self._mark_snapshot(capability_id, cur["version"], approve)
             return self.get_capability(capability_id)
 
     def update_capability(self, capability_id: int, content: str = None,
@@ -410,7 +427,110 @@ class CapabilityStore:
                  capability_id)
             )
             self._conn.commit()
-            return version
+        self._snapshot(capability_id, "edited")
+        return version
+
+    # -- Version history and rollback ----------------------------------------------
+    #
+    # Every create and edit writes a snapshot of the capability, so an earlier version can be
+    # restored. A rollback is a recorded human act: it restores the old content as a NEW
+    # version (the history is never rewritten), keeps the audit trail, and for a skill is
+    # approved again only if that version had been approved, by the named reviewer.
+
+    def _snapshot(self, capability_id: int, reason: str):
+        with self._lock:
+            cur = self.get_capability(capability_id)
+            if cur is None:
+                return
+            self._conn.execute(
+                "INSERT INTO capability_versions (capability_id, version, content, utility_score, "
+                "confidence, approved, metadata, reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (capability_id, cur["version"], cur["content"], cur["utility_score"],
+                 cur["confidence"], int(cur["approved"]), json.dumps(cur["metadata"]), reason,
+                 _now()))
+            self._conn.commit()
+
+    def _mark_snapshot(self, capability_id: int, version: int, approved: bool):
+        """Record the latest review decision on that version's snapshot, so a later rollback
+        knows whether the version had been approved."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE capability_versions SET approved=? WHERE capability_id=? AND version=?",
+                (int(bool(approved)), capability_id, version))
+            self._conn.commit()
+
+    def get_versions(self, capability_id: int) -> List[Dict]:
+        """Snapshots of a capability, oldest first. A database written before snapshots existed
+        shows its live row as the only version, marked `no snapshot`."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM capability_versions WHERE capability_id=? ORDER BY version, id",
+                (capability_id,)).fetchall()
+            cur = self.get_capability(capability_id)
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["metadata"] = json.loads(d["metadata"])
+            d["approved"] = bool(d["approved"])
+            out.append(d)
+        if cur is not None and not any(v["version"] == cur["version"] for v in out):
+            out.append({"capability_id": capability_id, "version": cur["version"],
+                        "content": cur["content"], "utility_score": cur["utility_score"],
+                        "confidence": cur["confidence"], "approved": cur["approved"],
+                        "metadata": cur["metadata"], "reason": "no snapshot",
+                        "created_at": cur["updated_at"]})
+        return out
+
+    def rollback_capability(self, capability_id: int, to_version: int, reviewer: str,
+                            note: str = "", expected_version: int = None) -> int:
+        """Restore the content of `to_version` as a new version. Returns the new version.
+
+        `reviewer` is a named person, as in `review_capability` (not "auto", on the allow-list
+        if one is set). `expected_version` is the version the reviewer saw; if the capability
+        has moved on, StaleReview is raised. For a skill, the restored content is approved again
+        by `reviewer` if `to_version` was approved, and is otherwise pending a review."""
+        if not isinstance(reviewer, str) or not reviewer.strip():
+            raise ValueError("a rollback needs a named reviewer")
+        reviewer = reviewer.strip()
+        if reviewer.lower() == AUTO_REVIEWER:
+            raise ValueError(f"{AUTO_REVIEWER!r} is reserved for the pipeline")
+        allowed = self.get_reviewers()
+        if allowed is not None and reviewer not in allowed:
+            raise ReviewerNotAllowed(f"{reviewer!r} is not an authorised reviewer")
+        with self._lock:
+            cur = self.get_capability(capability_id)
+            if cur is None:
+                raise KeyError(f"capability {capability_id} not found")
+            if expected_version is not None and expected_version != cur["version"]:
+                raise StaleReview(
+                    f"capability {capability_id} is at version {cur['version']}, but the "
+                    f"rollback was prepared for version {expected_version}; read it again")
+            target = next((v for v in self.get_versions(capability_id)
+                           if v["version"] == to_version), None)
+            if target is None:
+                raise KeyError(f"capability {capability_id} has no version {to_version}")
+            if to_version == cur["version"]:
+                raise ValueError(f"version {to_version} is already the current version")
+            is_skill = cur["store_type"] == "skill"
+            meta = dict(cur["metadata"])
+            meta["rollback_history"] = list(meta.get("rollback_history", [])) + [{
+                "from_version": cur["version"], "to_version": to_version, "reviewer": reviewer,
+                "note": note, "at": _now(), "content_sha256": self._sha(target["content"])}]
+            if is_skill:
+                meta["approval_status"] = "pending"
+            version = cur["version"] + 1
+            self._conn.execute(
+                "UPDATE capabilities SET content=?, utility_score=?, confidence=?, metadata=?, "
+                "approved=?, version=?, updated_at=? WHERE id=?",
+                (target["content"], target["utility_score"], target["confidence"],
+                 json.dumps(meta), 0 if is_skill else int(target["approved"]), version, _now(),
+                 capability_id))
+            self._conn.commit()
+        self._snapshot(capability_id, f"rollback to v{to_version}")
+        if is_skill and target["approved"]:
+            self._review(capability_id, True, reviewer, f"rollback to v{to_version}: {note}".strip(": "),
+                         None, False, system=False)
+        return version
 
     def delete_capability(self, capability_id: int) -> bool:
         with self._lock:
@@ -441,6 +561,7 @@ class CapabilityStore:
                 "UPDATE capabilities SET approved=?, updated_at=? WHERE id=?",
                 (int(value), _now(), capability_id))
             self._conn.commit()
+            self._mark_snapshot(capability_id, cur["version"], value)
 
     # -- Evolution log -------------------------------------------------------
 

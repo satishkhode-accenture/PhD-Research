@@ -609,3 +609,39 @@ people, notify anyone or enforce a deadline, and nothing calls it automatically 
 pipeline still uses its existing approval paths. The evidence ledger and rollback are not yet
 on the checkpointer, and LangGraph's store, subgraphs, streaming, tool nodes and time travel
 are not used.
+
+## Version history, rollback and an evidence ledger (persistence on the checkpointer)
+
+Before this, an edit overwrote a capability, so there was nothing to roll back to, and a revoked
+skill could only be rejected. Now:
+
+* **Snapshots** (`CapabilityStore`): every create and edit writes a snapshot of the capability,
+  and a review records its decision on that version's snapshot. `get_versions(id)` lists them; a
+  database written before snapshots shows its live row as the only version.
+* **`rollback_capability(id, to_version, reviewer, note, expected_version)`** restores an earlier
+  version's text as a NEW version, so the history is never rewritten. It needs a named reviewer
+  (not "auto", on the allow-list if one is set) and refuses a stale `expected_version`. A skill
+  restored from a version that had been approved is approved again by that reviewer, signed like
+  any other approval; one restored from a version never approved waits for review. The rollback
+  is recorded in `metadata["rollback_history"]`, which cannot be set through `update_capability`.
+* **`RollbackDesk`** (`framework/langgraph_ledger.py`) runs the confirmation as a LangGraph graph:
+  `propose(id, to_version)` pauses with an `interrupt()` and returns a packet with both texts and
+  whether the restored skill is usable at once; `decide(id, confirm, reviewer, note)` resumes it
+  (`confirm=False` cancels and changes nothing); `waiting()` is read from the checkpointer, so it
+  is right after a restart; `history(id)` returns the checkpointer's record of each run.
+* **`evidence_ledger(store, id)`** is one chronological list of the gate's accept decision with
+  its bounds, every version, every human review (with whether it is signed) and every rollback.
+  Without an id it also lists the gate's rejections, which belong to no capability.
+
+**What is checked** (`tests/test_capability_versions.py`, `tests/test_langgraph_ledger.py`,
+offline): snapshots on create and edit; reviews recorded on the snapshot; a rollback to an
+approved skill version is usable at once and its new approval verifies under a key, one to a
+version never approved stays pending, and a memory is restored as it was; the reviewer, version
+and staleness checks; the rollback history cannot be forged; the pause survives a restart; a
+capability edited while a rollback waits is not rolled back on the old packet; and the
+checkpointer's history shows the pause and the outcome.
+
+**Limits.** A person decides every rollback. Nothing watches a deployed capability, detects that
+it misbehaves, or proposes a rollback by itself, so "monitoring" is not built. Nothing calls the
+desks from the pipeline yet. Snapshots keep full copies of the text, and there is no pruning.
+Merge and retire (the other controller actions) are not built.
