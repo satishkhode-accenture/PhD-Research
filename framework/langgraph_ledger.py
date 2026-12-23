@@ -23,8 +23,8 @@ Two things the platform needs once a capability is live:
     outcome = desk.decide(skill_id, True, "alice", "v2 broke the Kelmar tasks")
     desk.history(skill_id)                       # the checkpointer's record of each rollback run
 
-What this is and is not: a person decides every rollback. Nothing here watches a deployed
-capability, detects that it misbehaves, or proposes a rollback by itself.
+What this is and is not: a person decides every rollback. Detecting a capability that
+misbehaves, and proposing the rollback, is `framework/monitoring.py`.
 """
 from typing import Any, Dict, List, Optional, TypedDict
 
@@ -35,7 +35,7 @@ def evidence_ledger(store, capability_id: Optional[int] = None) -> List[Dict[str
     """Chronological entries `{at, kind, capability_id, ...}`. With `capability_id`, only that
     capability's; without, also the gate's rejections, which belong to no capability.
 
-    kinds: gate_accept, gate_reject, version, review, rollback."""
+    kinds: gate_accept, gate_reject, version, review, alarm, rollback."""
     entries: List[Dict[str, Any]] = []
     for e in store.get_evolution_log():
         cid = e["candidate_id"]
@@ -58,11 +58,15 @@ def evidence_ledger(store, capability_id: Optional[int] = None) -> List[Dict[str
             entries.append({"at": h["at"], "kind": "review", "capability_id": cap["id"],
                             "action": h["action"], "reviewer": h["reviewer"], "note": h["note"],
                             "version": h["version"], "signed": "signature" in h})
+        for a in store.get_alarms(cap["id"]):
+            entries.append({"at": a["created_at"], "kind": "alarm", "capability_id": cap["id"],
+                            "version": a["version"], "alarm": a["kind"],
+                            "reasons": a["detail"].get("reasons", [])})
         for r in cap["metadata"].get("rollback_history", []):
             entries.append({"at": r["at"], "kind": "rollback", "capability_id": cap["id"],
                             "from_version": r["from_version"], "to_version": r["to_version"],
                             "reviewer": r["reviewer"], "note": r["note"]})
-    order = {"gate_accept": 0, "gate_reject": 0, "version": 1, "review": 2, "rollback": 3}
+    order = {"gate_accept": 0, "gate_reject": 0, "version": 1, "review": 2, "alarm": 3, "rollback": 4}
     return sorted(entries, key=lambda e: (e["at"], order[e["kind"]]))
 
 

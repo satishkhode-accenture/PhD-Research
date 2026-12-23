@@ -151,6 +151,25 @@ class CapabilityStore:
                 created_at      REAL NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS capability_observations (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                capability_id   INTEGER NOT NULL,
+                version         INTEGER NOT NULL,
+                success         INTEGER NOT NULL,
+                violation       INTEGER NOT NULL DEFAULT 0,
+                task_id         TEXT,
+                created_at      REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS monitor_alarms (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                capability_id   INTEGER NOT NULL,
+                version         INTEGER NOT NULL,
+                kind            TEXT NOT NULL,
+                detail          TEXT NOT NULL DEFAULT '{}',   -- JSON
+                created_at      REAL NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS meta (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL      -- JSON
@@ -161,6 +180,8 @@ class CapabilityStore:
             CREATE INDEX IF NOT EXISTS idx_exp_class ON experiences(utility_class);
             CREATE INDEX IF NOT EXISTS idx_evo_candidate ON evolution_log(candidate_id);
             CREATE INDEX IF NOT EXISTS idx_ver_cap ON capability_versions(capability_id, version);
+            CREATE INDEX IF NOT EXISTS idx_obs_cap ON capability_observations(capability_id, version);
+            CREATE INDEX IF NOT EXISTS idx_alarm_cap ON monitor_alarms(capability_id, version);
         """)
         self._conn.commit()
 
@@ -531,6 +552,60 @@ class CapabilityStore:
             self._review(capability_id, True, reviewer, f"rollback to v{to_version}: {note}".strip(": "),
                          None, False, system=False)
         return version
+
+    # -- Post-deployment observations and alarms ------------------------------------------
+    #
+    # What happened on tasks that ran while a capability was in use, and the alarms the monitor
+    # (framework/monitoring.py) raised. Observations belong to a capability VERSION, so a
+    # rollback or an edit starts a fresh record.
+
+    def record_observation(self, capability_id: int, version: int, success: bool,
+                           violation: bool = False, task_id: str = None) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO capability_observations (capability_id, version, success, violation, "
+                "task_id, created_at) VALUES (?,?,?,?,?,?)",
+                (capability_id, version, int(bool(success)), int(bool(violation)), task_id, _now()))
+            self._conn.commit()
+            return cur.lastrowid
+
+    def get_observations(self, capability_id: int, version: int = None) -> List[Dict]:
+        q, params = "SELECT * FROM capability_observations WHERE capability_id=?", [capability_id]
+        if version is not None:
+            q += " AND version=?"
+            params.append(version)
+        with self._lock:
+            rows = self._conn.execute(q + " ORDER BY id", params).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_alarm(self, capability_id: int, version: int, kind: str, detail: Dict) -> bool:
+        """Record an alarm once per capability version and kind. Returns False if it was
+        already recorded."""
+        with self._lock:
+            seen = self._conn.execute(
+                "SELECT 1 FROM monitor_alarms WHERE capability_id=? AND version=? AND kind=?",
+                (capability_id, version, kind)).fetchone()
+            if seen:
+                return False
+            self._conn.execute(
+                "INSERT INTO monitor_alarms (capability_id, version, kind, detail, created_at) "
+                "VALUES (?,?,?,?,?)", (capability_id, version, kind, json.dumps(detail), _now()))
+            self._conn.commit()
+            return True
+
+    def get_alarms(self, capability_id: int = None) -> List[Dict]:
+        q, params = "SELECT * FROM monitor_alarms", []
+        if capability_id is not None:
+            q += " WHERE capability_id=?"
+            params.append(capability_id)
+        with self._lock:
+            rows = self._conn.execute(q + " ORDER BY id", params).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["detail"] = json.loads(d["detail"])
+            out.append(d)
+        return out
 
     def delete_capability(self, capability_id: int) -> bool:
         with self._lock:

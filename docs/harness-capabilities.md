@@ -645,3 +645,45 @@ checkpointer's history shows the pause and the outcome.
 it misbehaves, or proposes a rollback by itself, so "monitoring" is not built. Nothing calls the
 desks from the pipeline yet. Snapshots keep full copies of the text, and there is no pruning.
 Merge and retire (the other controller actions) are not built.
+
+## Post-deployment monitoring (detect a misbehaving capability, propose a rollback)
+
+`framework/monitoring.py` watches a capability after the gate has let it in. Each task that ran
+while a capability was in use is recorded against that capability's version with
+`observe_task(store, caps, success, violation)`, and `check_capability` / `scan` ask two questions
+of the current version:
+
+* **Is its failure rate above the limit?** A one-sided Hoeffding test of "failure rate <=
+  `max_failure_rate`" (default 0.20), with the error budget spent as `alpha / (n (n + 1))` on
+  the n-th observation. The budgets sum to `alpha` (default 0.05), so by a union bound the chance
+  of ever raising a false alarm on a capability within the limit is at most `alpha`, however
+  often the check is run. `min_observations` (default 20) keeps it quiet early.
+* **Did a task show a safety violation?** More than `max_violations` (default 0) alarms at once.
+  This is a rule, not a test.
+
+An alarm is recorded once per version and kind (`monitor_alarms`) and shows in the evidence
+ledger. The monitor never changes a capability: `propose_rollbacks(store, desk)` gives each
+alarmed capability to the `RollbackDesk`, with the latest earlier version that had been approved
+(and has different text) as the target, and a person confirms or cancels. With no such version
+the result is `no_safe_version`. A rolled-back or edited capability is a new version, so it
+starts with a clean record.
+
+**What is checked** (`tests/test_monitoring.py`, simulated outcomes): too few observations is
+"insufficient", not "ok"; a capability failing at the limit is ok; one failing far above it alarms
+once; one violation alarms at once; observations belong to a version; `observe_task` charges every
+capability in use; `scan` skips pending skills; the rollback target skips rejected versions; the
+desk pauses for a person and the rollback leaves a clean record; and the alarm is in the ledger
+before the rollback.
+
+**Measured** (1,000 simulated capabilities per row, checked after every task up to 500 tasks,
+limit 0.20, alpha 0.05): a capability failing at the limit never raised an alarm (0 of 1,000; the
+bound allows 5%); at a true failure rate of 0.30 only 18% were caught within 500 tasks (median 393
+tasks), at 0.40 all were caught (median 152), at 0.60 all (median 27) and at 0.80 all (median 20).
+So it catches a clearly bad capability quickly, and a mildly bad one slowly or not at all: that is
+the price of a false-alarm guarantee that holds under continuous checking.
+
+**Limits.** Attribution is coarse: a failure is charged to every capability in use on the task,
+so a bad capability can make a good neighbour look bad. The failure-rate limit is the operator's
+choice, not measured from the gate's acceptance data. Nothing runs by itself: something must
+call `observe_task` after each task and `scan` on a schedule, and nothing in the pipeline does
+yet. The outcomes above are simulated; no deployed agent has been monitored.
