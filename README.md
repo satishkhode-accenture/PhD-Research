@@ -51,6 +51,7 @@ the safe direction. Details, caveats and the exact commands are in the linked do
 | Harness artifacts (roles, templates, ...) | 7 of 7 reference verdicts; evolution: 27 of 125 good accepted, 0 of 235 bad | [harness-capabilities](docs/harness-capabilities.md) |
 | LangGraph adapter | the gate's verdicts, means and bounds match the offline agent when run through a compiled LangGraph graph (stand-in model; no real-model run yet) | [harness-capabilities](docs/harness-capabilities.md) |
 | ADK adapter | the gate's verdicts, means and bounds match the offline agent when run through a Google ADK `LlmAgent` and runner (stand-in model; no real-model run yet) | [harness-capabilities](docs/harness-capabilities.md) |
+| LangGraph human approval | a pending skill's review runs as a LangGraph `interrupt()` saved by a SQLite checkpointer; it survives a restart, and the decision goes through the signed `review_capability` path (offline tests) | [harness-capabilities](docs/harness-capabilities.md) |
 | Document pipelines | 7 of 7 reference verdicts; 26 of 126 good, 0 of 234 bad | [harness-capabilities](docs/harness-capabilities.md) |
 | Story-driven development | 10 of 10 reference verdicts; either safeguard (the dev check or a real QA check) is enough on its own; with neither, incomplete stories ship | [harness-capabilities](docs/harness-capabilities.md) |
 | Project context (standards) | 9 of 9 reference verdicts; a wrong context for known products is caught as forgetting | [harness-capabilities](docs/harness-capabilities.md) |

@@ -572,3 +572,40 @@ agent has no tools, sub-agents or ADK memory service, and it has not been run ag
 application someone else built. So this shows the gate can sit behind a second runtime; it does
 not show portability of results across harnesses with a real model. `google-adk` is a dependency
 of the tests, so CI installs it.
+
+## Human approval as a LangGraph interrupt (persistence and human-in-the-loop)
+
+`framework/langgraph_review.py` runs the human review of a pending skill as a LangGraph graph
+with `interrupt()` and a checkpointer, the first of LangGraph's persistence and human-in-the-loop
+features used by the platform:
+
+```
+START -> prepare --(skill is pending)--> ask --interrupt--> apply -> END
+              \--(not pending)--> END
+```
+
+`ReviewDesk(store, checkpointer)` has three calls. `submit(skill_id)` pauses the graph and
+returns the review packet: the skill's id, version and text, the work types it defines, which of
+them the usable capabilities do not cover yet, and whether it is redundant. `waiting()` lists
+the skills whose review is paused, read from the checkpointer, so it is right after a restart.
+`decide(skill_id, approve, reviewer, note)` resumes the graph with the person's decision.
+
+The decision is applied through `CapabilityStore.review_capability`, so nothing about approval
+is reimplemented: the signed audit trail, the reviewer allow-list, the stale-version check and
+the optional re-check rule all apply as before. A refused decision (reviewer not on the list,
+skill edited while waiting, re-check missing) returns an outcome with the error and leaves the
+skill pending; submitting again asks again. A skill edited while its review waits is not
+approved on the old packet, and its next submit restarts the review on the new text.
+
+**What is checked** (`tests/test_langgraph_review.py`, offline, with `InMemorySaver` and
+`SqliteSaver`): the pause returns a packet and approves nothing; approval and rejection are
+recorded through `review_capability`; a pause saved to a SQLite file is still waiting after a
+new store connection, saver and desk are built, and resumes to an approval; a second submit
+returns the same packet; the allow-list, stale-version and re-check refusals leave the skill
+pending; a redundant skill is flagged; and nothing-to-review cases return an outcome.
+
+**Limits.** One review thread per skill and one decision per run. It does not route reviews to
+people, notify anyone or enforce a deadline, and nothing calls it automatically yet: the
+pipeline still uses its existing approval paths. The evidence ledger and rollback are not yet
+on the checkpointer, and LangGraph's store, subgraphs, streaming, tool nodes and time travel
+are not used.
